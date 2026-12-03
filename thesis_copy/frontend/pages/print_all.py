@@ -12,9 +12,10 @@ import textwrap, threading
 import tkinter as tk
 from tkinter import ttk
 from rapidfuzz import fuzz
-from database import DatabaseHandler
+from backend.data.database import DatabaseHandler
+from backend.services.student_monitoring import load_student_appraisal, registration_courses
 from tkinter import messagebox
-from loginform import LoginForm  # For resource_path
+from frontend.pages.loginform import LoginForm  # For resource_path
 
 class SplashScreen(tk.Toplevel):
     def __init__(self, parent, message="Generating PDF"):
@@ -246,7 +247,7 @@ class BulkStudentPrinter:
                     data = [table_columns]
                     total_units = 0
                     seen_rows = set()
-                    prerequisite_analysis = self.check_prerequisites(student_data, self.year_level)
+                    prerequisite_analysis = self.check_prerequisites(student_id, self.year_level)
 
                     for subject in prerequisite_analysis['enrollable']:
                         course_no = subject.get('COURSE_NO', '')
@@ -347,71 +348,9 @@ class BulkStudentPrinter:
                 splash.after(2200, splash.destroy)
         threading.Thread(target=generate_and_open_pdf, daemon=True).start()
 
-    def check_prerequisites(self, student_data, selected_year_semester):
-        enrollable_subjects = []
-        prerequisite_subjects = []
-        
-        # Get curriculum data and grades
-        curriculum_data = student_data.get("curriculum_regular_data", [])
-        all_grades = {}
-        if "grades_data" in student_data and student_data["grades_data"]:
-            for semester_grades in student_data["grades_data"].values():
-                all_grades.update(semester_grades)
-
-        def find_matching_course(course_code):
-            best_match = None
-            best_ratio = 0
-            for grade_course in all_grades.keys():
-                ratio = fuzz.ratio(course_code.lower(), grade_course.lower())
-                if ratio > best_ratio:
-                    best_ratio = ratio
-                    best_match = grade_course
-            return best_match if best_ratio >= 100 else None
-
-        # Get current year level subjects
-        current_year_subjects = [
-            subject for subject in curriculum_data 
-            if subject and str(subject.get('YEAR_LEVEL', '')) == str(selected_year_semester)
-        ]
-
-        # Analyze each subject for the current year
-        for subject in current_year_subjects:
-            course_no = subject.get('COURSE_NO', '').strip()
-            prerequisite = subject.get('PREREQUISITE', '').strip()
-            grade = [1.00, 1.50, 1.75, 2.00, 2.25, 2.50, 2.75, 3.00]
-
-
-            if not prerequisite:
-                enrollable_subjects.append(subject)
-                continue
-
-            # Check prerequisites
-            prerequisites = [p.strip() for p in prerequisite.split(',')]
-            can_enroll = True
-
-            for prereq in prerequisites:
-                # First check if the prerequisite has a grade
-                matching_course = find_matching_course(prereq)
-                
-                if not matching_course:  # No grade found for prerequisite
-                    # Find the prerequisite subject in curriculum data
-                    prereq_subject = next(
-                        (s for s in curriculum_data if s and 
-                        fuzz.ratio(s.get('COURSE_NO', '').strip().lower(), prereq.lower()) >= 100),None)
-                    
-                    if prereq_subject:
-                        # Only append if the prerequisite has no grade
-                        prereq_course_no = prereq_subject.get('COURSE_NO', '').strip()
-                        if prereq_course_no not in all_grades:
-                            if prereq_subject not in prerequisite_subjects:
-                                prerequisite_subjects.append(prereq_subject)
-                            can_enroll = False
-
-            if can_enroll:
-                enrollable_subjects.append(subject)
-
-        return {
-            'enrollable': enrollable_subjects,
-            'prerequisite_subjects': prerequisite_subjects
-        }
-    
+    def check_prerequisites(self, student_id, selected_year_semester):
+        appraisal = load_student_appraisal(self.db_handler, student_id)
+        return {"enrollable": [
+            {"COURSE_NO": course.code, "DESCRIPTIVE_TITLE": course.title, "UNITS": course.units}
+            for course in registration_courses(appraisal, selected_year_semester)
+        ], "prerequisite_subjects": []}

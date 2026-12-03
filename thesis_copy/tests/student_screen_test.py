@@ -14,8 +14,8 @@ from reportlab.lib import colors
 from reportlab.pdfbase.ttfonts import TTFont
 import re
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-from database import DatabaseHandler
+from tkinter import ttk, filedialog
+from backend.data.database import DatabaseHandler
 from rapidfuzz import fuzz
 from sklearn.cluster import AgglomerativeClustering
 import numpy as np
@@ -23,8 +23,7 @@ from PIL import Image, ImageTk
 import customtkinter as ctk
 from CTkMessagebox import CTkMessagebox
 from datetime import datetime
-from loginform import LoginForm
-from print_all import BulkStudentPrinter
+
 class StudentScreen(ctk.CTkFrame):
     def __init__(self, master):
         super().__init__(master)
@@ -33,9 +32,10 @@ class StudentScreen(ctk.CTkFrame):
         self.curriculum_data = []
         self.curri_data_irreg = []
         self.id_no = None
+        self.db_handler = DatabaseHandler()
 
         # Load and resize the background image for the main frame
-        self.main_bg_image = Image.open(LoginForm.resource_path("Image/student.JPG"))
+        self.main_bg_image = Image.open("Image/student.JPG")
         # Get the screen dimensions for full coverage
         screen_width = self.master.winfo_screenwidth()
         screen_height = self.master.winfo_screenheight()
@@ -48,9 +48,11 @@ class StudentScreen(ctk.CTkFrame):
 
         ctk.CTkLabel(self,  text="Student", font=("Vivaldi", 40, "bold"), text_color="black", fg_color="transparent",  corner_radius=50, padx=20, pady=10).pack(pady=30)
         # Button style configuration
-        button_style = {"fg_color": "transparent","hover_color": "#707070",     
-            "text_color": "black", "height": 32,                 
-            "border_width": 1, "border_color": "black", "corner_radius": 6}
+        button_style = { "fg_color": "transparent","hover_color": "#707070","text_color": "black",        
+            "height": 32,                 
+            "border_width": 1,            
+            "border_color": "black",
+            "corner_radius": 20}
         
         self.regular_frame = ctk.CTkFrame(self, fg_color="transparent")
         self.regular_frame.pack(pady=20)
@@ -58,9 +60,9 @@ class StudentScreen(ctk.CTkFrame):
         self.back_frame = ctk.CTkFrame(self, fg_color="transparent", corner_radius=30, width=20, height=15)
         self.back_frame.place(x=50,y=110)
         try:
-            irreg_icon = Image.open(LoginForm.resource_path("icons/irregulars.png"))
+            irreg_icon = Image.open("icons/irregulars.png")
             self.irreg_icon =ctk.CTkImage(light_image=irreg_icon, dark_image=irreg_icon, size=(30, 30))
-            regular_icon = Image.open(LoginForm.resource_path("icons/regulars.png"))
+            regular_icon = Image.open("icons/regulars.png")
             self.regular_icon =ctk.CTkImage(light_image=regular_icon, dark_image=regular_icon, size=(30, 30))
 
             ctk.CTkButton(self.regular_frame, text="Regular", image=self.regular_icon,**button_style, font=('Helvetica',14, 'bold'),command=lambda: self.show_search("Regular")).pack(side=tk.RIGHT,padx=10)
@@ -77,14 +79,15 @@ class StudentScreen(ctk.CTkFrame):
         self.print_frame = tk.Frame(self)
         self.print_frame.pack(pady=10)
 
-        back_icon = Image.open(LoginForm.resource_path("icons/back.png"))
+        back_icon = Image.open("icons/back.png")
         self.back_icon = ctk.CTkImage(light_image=back_icon, dark_image=back_icon, size=(20, 20))
         ctk.CTkButton(self.back_frame, text="Back",image=self.back_icon,**button_style, width=32 ,font=('Helvetica',14, 'bold'),command=self.master.show_main_menu).pack(side=tk.LEFT)
         # Add Summary button
-        summary_icon = Image.open(LoginForm.resource_path("icons/summary.png"))  # Load your summary icon
+        summary_icon = Image.open("icons/summary.png")  # Load your summary icon
         self.summary_icon = ctk.CTkImage(light_image=summary_icon, dark_image=summary_icon, size =(30, 30))
-        ctk.CTkButton(self.regular_frame, text="Summary", image=self.summary_icon, **button_style, font=('Helvetica',14, 'bold'),command=self.show_summary).pack(side=tk.RIGHT, padx=10) # Place the Summary button at the specified coordinates
- 
+        ctk.CTkButton(self, text="Summary", image=self.summary_icon, **button_style, font=('Helvetica',14, 'bold'),command=Monitoring.show_summary).place(x=700, y=147)  # Place the Summary button at the specified coordinates
+
+class Monitoring:
     def show_summary(self):
         # Create a summary frame
         summary_frame = ctk.CTkFrame(self, width=950, height=350, fg_color="gainsboro", corner_radius=30)
@@ -101,28 +104,25 @@ class StudentScreen(ctk.CTkFrame):
 
         search_entry = ctk.CTkEntry(search_frame, textvariable=self.search_var, width=250, height=30, placeholder_text="Enter ID, Last Name, or First Name")
         search_entry.pack(side="left", padx=10)
-        search_icon = Image.open(LoginForm.resource_path("icons/searchs.png"))
-        self.search_icon = ctk.CTkImage(light_image=search_icon, dark_image=search_icon,size=(30,30))
-        search_button = ctk.CTkButton(search_frame, text="Search",image=self.search_icon, fg_color="transparent", text_color="black", border_width=1, corner_radius=10, command=self.filter_students)
+        
+        search_button = ctk.CTkButton(search_frame, text="Search", fg_color="blue", text_color="white", corner_radius=10, command=self.filter_students)
         search_button.pack(side="left", padx=10)
 
         # Create a Notebook for year levels
-        self.notebook = ttk.Notebook(summary_frame, width=1000, height=297)
+        self.notebook = ttk.Notebook(summary_frame, width=950, height=297)
         self.notebook.pack(pady=10, expand=True, fill='both')
 
         # Get current school year
         current_year = datetime.now().year
         current_sy = f"{current_year}-{current_year+1}"  # Example: "2024-2025"
 
-        # Connect to the database
-        db_handler = DatabaseHandler()
         try:
             #Fetch unenrolled students dynamically for each year level
             self.student_data = {}
             self.unenrolled_students = []
 
             for year in range(1, 5):  # Loop through 1st to 4th year
-                students = db_handler.get_unenrolled_students(year, current_sy)
+                students = self.db_handler.get_unenrolled_students(year, current_sy)
                 self.student_data[f"{year}st Year" if year == 1 else f"{year}nd Year" if year == 2 else f"{year}rd Year" if year == 3 else f"{year}th Year"] = students
                 self.unenrolled_students.extend(students)
 
@@ -140,11 +140,9 @@ class StudentScreen(ctk.CTkFrame):
 
                 tree_frame = ctk.CTkFrame(tab)
                 tree_frame.pack(pady=10, padx=10, fill="both", expand=True)
-                style = ttk.Style()
-                style.configure("Treeview", font=('Helvetica', 13),  rowheight=35)
-                style.configure("Treeview.Heading",  font=('Helvetica', 13, 'bold'))
+
                 # Create Treeview for student data
-                columns = ("ID", "Name", "Year Level", "Semester","Status")
+                columns = ("ID", "Name", "Year Level", "Status")
                 tree = ttk.Treeview(tree_frame, columns=columns, show="headings", height=10)
                 tree.pack(side="left", fill="both", expand=True)
 
@@ -157,14 +155,12 @@ class StudentScreen(ctk.CTkFrame):
                 tree.heading("ID", text="Student ID", anchor="center")
                 tree.heading("Name", text="Student Name", anchor="center")
                 tree.heading("Year Level", text="Year", anchor="center")
-                tree.heading("Semester", text="Semester", anchor="center")
                 tree.heading("Status", text="Enroll Status", anchor="center")
 
                 # Set column widths
                 tree.column("ID", width=120, anchor="center")
                 tree.column("Name", width=250, anchor="w")
                 tree.column("Year Level", width=100, anchor="center")
-                tree.column("Semester", width=100, anchor="center") 
                 tree.column("Status", width=150, anchor="center")
 
                 # Add row styles
@@ -175,51 +171,33 @@ class StudentScreen(ctk.CTkFrame):
                 for i, student in enumerate(students):
                     full_name = f"{student['LAST_NAME']}, {student['FIRST_NAME']} {student['MIDDLE_NAME']}".strip()
                     tag = "evenrow" if i % 2 == 0 else "oddrow"
-                    semester = student.get("SEMESTER", "")
-                    tree.insert("", "end", values=(student["ID_NO"], full_name, student["YEAR_LEVEL"], semester,student["ENROLLMENT_STATUS"]), tags=(tag,))
+                    tree.insert("", "end", values=(student["ID_NO"], full_name, student["YEAR_LEVEL"], student["ENROLLMENT_STATUS"]), tags=(tag,))
 
                 self.treeviews[year] = tree  # Store treeview reference for filtering
-            not_enrolled_count = sum(1 for student in self.unenrolled_students if student.get("ENROLLMENT_STATUS") == "Not Enrolled")
+
             # Add a print button for unenrolled students
-            
-            print_icon = Image.open(LoginForm.resource_path("icons/prints.png"))
-            self.print_icon =ctk.CTkImage(light_image=print_icon, dark_image=print_icon, size=(30, 30)) 
-            #fix nga ma update ang status once ma click na ang print all
-        
-            print_button = ctk.CTkButton(summary_frame, text=f"Print All ({not_enrolled_count})",image=self.print_icon,border_width=1, fg_color="transparent",text_color="black", font=('Helvetica', 14, 'bold'),corner_radius=30, command=self.print_all_not_enrolled)
-            print_button.pack(pady=5, padx=30, side="right")
+            if total_unenrolled > 0:
+                print_button = ctk.CTkButton(
+                    summary_frame, text="Print Unenrolled", text_color="black", font=('Helvetica', 14, 'bold'),
+                    corner_radius=30, command=self.print_content())
+                print_button.place(x=20, y=620)
 
             # Close button
-            close_icon = Image.open(LoginForm.resource_path("icons/close.png"))
+            close_icon = Image.open("icons/close.png")
             self.close_icon = ctk.CTkImage(light_image=close_icon, dark_image=close_icon, size=(30, 30))
-            ctk.CTkButton(summary_frame, text="Close", text_color="black", font=('Helvetica', 14, 'bold'),corner_radius=30,border_width=1,fg_color="transparent", image=self.close_icon, command=summary_frame.destroy).pack(pady=5, padx=30, side="right")
+            ctk.CTkButton(summary_frame, text="Close", text_color="black", font=('Helvetica', 14, 'bold'), corner_radius=30, image=self.close_icon, command=summary_frame.destroy).pack(pady=30, padx=30, side="right")
 
         except Exception as e:
-            messagebox.showerror("Database Error", f"Failed to fetch student data: {str(e)}")
-    def print_all_not_enrolled(self):
-        not_enrolled_ids = [student["ID_NO"] for student in self.unenrolled_students if student.get("ENROLLMENT_STATUS") == "Not Enrolled"]
-        if not not_enrolled_ids:
-            messagebox.showinfo("No Students", "No not enrolled students to print.")
-            return
-        year_level = "1.1"  # Or get from user selection
-        printer = BulkStudentPrinter(self.master, not_enrolled_ids, year_level)
-        printer.print_all()
-
-        # After printing, update all to enrolled
-        db_handler = DatabaseHandler()
-        current_year = datetime.now().year
-        school_year = f"{current_year}-{current_year+1}"
-        db_handler.update_enrollment_status_bulk(not_enrolled_ids, year_level, school_year)
-
-        # Optionally, refresh the summary or UI
-        self.show_summary()
+            CTkMessagebox(title="Database Error", message=f"Failed to fetch student data: {str(e)}")
 
     def filter_students(self):
-        #Filters the student Treeview lists based on the search input.
+        """
+        Filters the student Treeview lists based on the search input.
+        """
         search_term = self.search_var.get().strip().lower()
 
         if not search_term:
-            messagebox.showwarning("Search Error", "Please enter an ID, last name, or first name.")
+            CTkMessagebox(title="Search Error", message="Please enter an ID, last name, or first name.")
             return
 
         for year, tree in self.treeviews.items():
@@ -232,8 +210,7 @@ class StudentScreen(ctk.CTkFrame):
                 student for student in self.student_data[year]
                 if search_term in student["ID_NO"].lower() or
                 search_term in student["LAST_NAME"].lower() or
-                search_term in student["FIRST_NAME"].lower()
-            ]
+                search_term in student["FIRST_NAME"].lower()]
 
             # Repopulate the treeview with filtered results
             for i, student in enumerate(filtered_students):
@@ -247,50 +224,54 @@ class StudentScreen(ctk.CTkFrame):
         # Allow letters, numbers, and hyphen
         return bool(re.match(r'^[a-zA-Z0-9-]*$', new_value))
     
+class RegularStudent:   
     def show_search(self, status):
         # Clear search frame before showing new search bar
-        for widget in self.search_frame.winfo_children():
+        for widget in StudentScreen.search_frame.winfo_children():
             widget.destroy()
 
         # Search label
-        ctk.CTkLabel(self.search_frame, text=f"{status} Students ID NO:", font=ctk.CTkFont(size=14)).pack(side="left", padx=5)
+        ctk.CTkLabel(StudentScreen.search_frame, text=f"{status} Students ID NO:", font=ctk.CTkFont(size=14)).pack(side="left", padx=5)
         # Search entry
         self.search_var = ctk.StringVar()
-        self.search_entry = ctk.CTkEntry(self.search_frame, corner_radius=20 ,textvariable=self.search_var,  width=200,  height=32,  placeholder_text="e.g, 2021-322048", validate="key", validatecommand=(self.register(self.validate_input), '%P'))
+        self.search_entry = ctk.CTkEntry(StudentScreen.search_frame, corner_radius=20 ,textvariable=self.search_var,  width=200,  height=32,  placeholder_text="e.g, 2021-322048", validate="key", validatecommand=(self.register(self.validate_input), '%P'))
         self.search_entry.pack(side="left", padx=5)
         try:
-            search_icon = Image.open(LoginForm.resource_path("icons/searchs.png"))
+            search_icon = Image.open("icons/searchs.png")
             self.search_icon = ctk.CTkImage(light_image=search_icon, dark_image=search_icon,size=(30,30))
             # Search button
-            search_button = ctk.CTkButton( self.search_frame, text="Search",image=self.search_icon, text_color="black", fg_color="transparent", border_width=1,command=self.search_student, width=100, height=32)
+            search_button = ctk.CTkButton(StudentScreen.search_frame, text="Search",image=self.search_icon, text_color="black", fg_color="transparent", border_width=1,command=self.search_student, width=100, height=32)
             search_button.pack(side="left", padx=(0, 5))
         except Exception as e:
             print(f"Error loading search icon: {e}")
        
         self.selected_year_semester = ctk.StringVar()
-        year_semester_combobox = ctk.CTkComboBox(self.search_frame, values=['1.1', '1.2', '2.1', '2.2', '3.1', '3.2', '4.1', '4.2'],variable=self.selected_year_semester, width=100, height=32,state="readonly",command=lambda choice: self.check_enrollment_status(None))
+        year_semester_combobox = ctk.CTkComboBox(StudentScreen.search_frame, values=['1.1', '1.2', '2.1', '2.2', '3.1', '3.2', '4.1', '4.2'],variable=self.selected_year_semester, width=100, height=32,state="readonly",command=lambda choice: self.check_enrollment_status(None))
         year_semester_combobox.pack(side="left", padx=5)
         year_semester_combobox.set("Select")  
 
-        print_icon = Image.open(LoginForm.resource_path("icons/prints.png"))
-        self.print_icon =ctk.CTkImage(light_image=print_icon, dark_image=print_icon, size=(30, 30)) 
+        try:
+            print_icon = Image.open("icons/prints.png")
+            self.print_icon =ctk.CTkImage(light_image=print_icon, dark_image=print_icon, size=(30, 30)) 
 
-        self.print_button = ctk.CTkButton( self.search_frame, text="Print", image=self.print_icon, text_color="black", fg_color="transparent", border_width=1,hover_color="grey70" ,command=self.print_students, width=100, height=32)
-        self.print_button.pack(side="left", padx=(0, 5))
+            self.print_button = ctk.CTkButton(StudentScreen.search_frame, text="Print", image=self.print_icon, text_color="black", fg_color="transparent", border_width=1,hover_color="grey70" ,command=self.print_students, width=100, height=32)
+            self.print_button.pack(side="left", padx=(0, 5))
+        except Exception as e:
+            CTkMessagebox(title="Error", message=f"Error loading print icon: {e}")
 
         # Checkbox for enrollment status
         self.enroll_var = ctk.BooleanVar()
-        self.enroll_checkbox = ctk.CTkCheckBox(self.search_frame, text="", text_color="white",variable=self.enroll_var, command=self.update_enroll_label, state="disabled")
+        self.enroll_checkbox = ctk.CTkCheckBox(StudentScreen.search_frame, text="", text_color="white",variable=self.enroll_var, command=self.update_enroll_label, state="disabled")
         self.enroll_checkbox.pack(side="left", padx=5)
         
         # Enrollment status label
-        self.enroll_label = ctk.CTkLabel(self.search_frame, text="Enroll", font=ctk.CTkFont(size=14))
+        self.enroll_label = ctk.CTkLabel(StudentScreen.search_frame, text="Enroll", font=ctk.CTkFont(size=14))
         self.enroll_label.place(x=719, y=6)
 
         try:
-            add_student = Image.open(LoginForm.resource_path("icons/add_students.png"))
+            add_student = Image.open("icons/add_students.png")
             self.add_student=ctk.CTkImage(light_image=add_student, dark_image=add_student,size=(30,30))
-            import_button = ctk.CTkButton( self.search_frame, text="Add Student", image=self.add_student, text_color="black", fg_color="transparent", border_width=1 ,hover_color="grey70",command=self.import_students, width=120, height=32)
+            import_button = ctk.CTkButton(StudentScreen.search_frame, text="Add Student", image=self.add_student, text_color="black", fg_color="transparent", border_width=1 ,hover_color="grey70",command=self.import_students, width=120, height=32)
             import_button.pack(side="left", padx=(0,5))
         except Exception as e:
             CTkMessagebox(title="Error",message=f"Error loading add student icon: {e}")
@@ -300,14 +281,15 @@ class StudentScreen(ctk.CTkFrame):
     def update_enroll_label(self):
         self.enroll_label.configure(text="Enrolled" if self.enroll_var.get() else "Enroll")
     
+
     def clear_all_displays(self):
         # Clear search frame
-        for widget in self.search_frame.winfo_children():
+        for widget in StudentScreen.search_frame.winfo_children():
             widget.destroy()
             
         # Clear main display frame if it exists
         if hasattr(self, 'display_frame'):
-            for widget in self.student_list_frame.winfo_children():
+            for widget in StudentScreen.student_list_frame.winfo_children():
                 widget.destroy()
                 
         # Clear treeview if it exists
@@ -316,7 +298,7 @@ class StudentScreen(ctk.CTkFrame):
             
         # Clear any other frames or widgets that might exist
         if hasattr(self, 'result_frame'):
-            for widget in self.student_list_frame.winfo_children():
+            for widget in StudentScreen.student_list_frame.winfo_children():
                 widget.destroy()
                 
         if hasattr(self, 'detail_frame'):
@@ -332,31 +314,32 @@ class StudentScreen(ctk.CTkFrame):
         year_level = self.selected_year_semester.get()
 
         if id_no:
-            db_handler = DatabaseHandler()
             try:
-                student_data = db_handler.fetch_student_data(id_no, year_level)
+                student_data = StudentScreen.db_handler.fetch_student_data(id_no, year_level)
                 table_exists = student_data["table_exists"]
                 has_grades = student_data["has_grades"]
                 if table_exists:
                     if has_grades:
                         # If the table exists and has grades, disable the print button
                         self.print_button.configure(state="disabled")
-                        messagebox.showinfo("Enrollment Status", "Student has grades for this semester.")
+                        CTkMessagebox(title="Enrollment Status", message="Student has grades for this semester.")
                     else:
                         # If the table exists but has no grades, enable the print button
                         self.print_button.configure(state="normal")
-                        messagebox.showinfo("Enrollment Status", f"No Grades yet for {year_level}")
+                        CTkMessagebox(title="Enrollment Status", message=f"No Grades yet for {year_level}")
                 else:
                     # If the table doesn't exist, enable the print button
                     self.print_button.configure(state="normal")
-                    messagebox.showinfo("Enrollment Status", f"Not yet Enrolled {year_level}")
+                    CTkMessagebox(title="Enrollment Status", message=f"Not yet Enrolled {year_level}")
 
             except Exception as e:
-                messagebox.showerror("Database Error", f"An error occurred while checking enrollment status: {str(e)}")
+                CTkMessagebox(title="Database Error", message=f"An error occurred while checking enrollment status: {str(e)}")
         else:
             # If no ID is entered, disable the print button
             self.print_button.configure(state="disabled")
-            messagebox.showwarning("Input Error", f"Please Enter a student ID_NO")
+            CTkMessagebox(title="Input Error", message=f"Please Enter a student ID_NO")
+
+class PrerequisiteRegular:
     #i need to fix this 
     def check_prerequisites(self, student_data, selected_year_semester):
         enrollable_subjects = []
@@ -408,7 +391,9 @@ class StudentScreen(ctk.CTkFrame):
                     # Find the prerequisite subject in curriculum data
                     prereq_subject = next(
                         (s for s in curriculum_data if s and 
-                        fuzz.ratio(s.get('COURSE_NO', '').strip().lower(), prereq.lower()) >= 100),None)
+                        fuzz.ratio(s.get('COURSE_NO', '').strip().lower(), prereq.lower()) >= 100),
+                        None
+                    )
                     
                     if prereq_subject:
                         # Only append if the prerequisite has no grade
@@ -423,23 +408,22 @@ class StudentScreen(ctk.CTkFrame):
 
         return {
             'enrollable': enrollable_subjects,
-            'prerequisite_subjects': prerequisite_subjects
-        }
+            'prerequisite_subjects': prerequisite_subjects}
     
+class SearchRegular:
     def search_student(self):
-        id_no = self.search_var.get().strip()
+        id_no = StudentScreen.search_var.get().strip()
         if not id_no:
-            messagebox.showerror("Input Error", "Please enter a valid ID_NO.")
+            CTkMessagebox(title="Input Error", message="Please enter a valid ID_NO.")
             return
         if not re.match(r'^[\w-]+$', id_no):
-            messagebox.showerror("Input Error", "Invalid ID_NO format.")
+            CTkMessagebox(title="Input Error", message="Invalid ID_NO format.")
             return
 
-        for widget in self.student_list_frame.winfo_children():
+        for widget in StudentScreen.student_list_frame.winfo_children():
             widget.destroy()
 
-        year_level = self.selected_year_semester.get()
-        db_handler = DatabaseHandler()
+        year_level = RegularStudent.selected_year_semester.get()
         
         try:
             # Implement caching mechanism for frequently searched IDs
@@ -452,7 +436,7 @@ class StudentScreen(ctk.CTkFrame):
                 print("Retrieved from cache")
             else:
                 # If not in cache, fetch from database
-                student_data = db_handler.fetch_student_data(id_no, None)
+                student_data = StudentScreen.db_handler.fetch_student_data(id_no, None)
                 
                 # Cache the result (with a maximum cache size)
                 MAX_CACHE_SIZE = 100
@@ -467,17 +451,27 @@ class StudentScreen(ctk.CTkFrame):
                 current_yr = student_data["curriculum_data"][0].get("YR", "1")
                 
                 # Use set for O(1) lookup time
-                completed_semesters = set(db_handler.check_all_tables_for_grades(id_no).keys())
+                completed_semesters = set(self.db_handler.check_all_tables_for_grades(id_no).keys())
                 
                 # Use dictionary for O(1) lookup time
-                year_semester_mapping = {'1': ['1.1', '1.2'],'2': ['2.1', '2.2'],'3': ['3.1', '3.2'],'4': ['4.1', '4.2']}
+                year_semester_mapping = {
+                    '1': ['1.1', '1.2'],
+                    '2': ['2.1', '2.2'],
+                    '3': ['3.1', '3.2'],
+                    '4': ['4.1', '4.2']
+                }
                 
                 # Use dictionary for O(1) lookup time
-                semester_conversion = {'first_year_first_semester': '1.1',
-                    'first_year_second_semester': '1.2','second_year_first_semester': '2.1',
-                    'second_year_second_semester': '2.2','third_year_first_semester': '3.1',
-                    'third_year_second_semester': '3.2','fourth_year_first_semester': '4.1',
-                    'fourth_year_second_semester': '4.2'}
+                semester_conversion = {
+                    'first_year_first_semester': '1.1',
+                    'first_year_second_semester': '1.2',
+                    'second_year_first_semester': '2.1',
+                    'second_year_second_semester': '2.2',
+                    'third_year_first_semester': '3.1',
+                    'third_year_second_semester': '3.2',
+                    'fourth_year_first_semester': '4.1',
+                    'fourth_year_second_semester': '4.2'
+                }
                 
                 # Convert to set for O(1) lookup time
                 completed_yr_sem = {semester_conversion[sem] for sem in completed_semesters 
@@ -495,10 +489,10 @@ class StudentScreen(ctk.CTkFrame):
                 
                 # Update UI
                 if next_semester:
-                    self.selected_year_semester.set(next_semester)
+                    RegularStudent.selected_year_semester.set(next_semester)
                     print(f"Setting semester to: {next_semester}")
                 else:
-                    self.selected_year_semester.set("Select")
+                    RegularStudent.selected_year_semester.set("Select")
                     print("No next semester found")
 
         except Exception as e:
@@ -506,7 +500,7 @@ class StudentScreen(ctk.CTkFrame):
             return
         
         # Create a frame to hold the student data and curriculum data
-        student_frame = ttk.Frame(self.student_list_frame)
+        student_frame = ttk.Frame(StudentScreen.student_list_frame)
         student_frame.pack(fill="both", expand=True)
         # Configure style for reduced row height
 
@@ -518,8 +512,13 @@ class StudentScreen(ctk.CTkFrame):
         self.tree = ttk.Treeview(student_frame, columns=table_student, show='headings', height=2)
         self.tree.pack(fill="both", expand=True)
 
-        column_widths = {"ID NO": 130,"STUDENT NAME": 300,"YEAR": 80,
-            "AGE": 80,"SEX": 80,"EMAIL_ADDRESS": 300}
+        column_widths = {
+            "ID NO": 130,
+            "STUDENT NAME": 300,
+            "YEAR": 80,
+            "AGE": 80,
+            "SEX": 80,
+            "EMAIL_ADDRESS": 300}
 
         for column in table_student:
             self.tree.heading(column, text=column)
@@ -531,9 +530,14 @@ class StudentScreen(ctk.CTkFrame):
         for row in student_data["curriculum_data"]:
             student_id = row.get("ID_NO", "")
             if student_id not in inserted_ids:
-                self.tree.insert("", "end", values=(student_id,
-                    row.get("STUDENT_NAME", ""),row.get("YR", ""),
-                    row.get("AGE", ""), row.get("SEX", ""), row.get("EMAIL_ADDRESS", "")))
+                self.tree.insert("", "end", values=(
+                    student_id,
+                    row.get("STUDENT_NAME", ""),
+                    row.get("YR", ""),
+                    row.get("AGE", ""),
+                    row.get("SEX", ""),
+                    row.get("EMAIL_ADDRESS", "")))
+                
                 self.student_name = row.get("STUDENT_NAME", "")  
                 self.year_level = row.get("YR", "")
                 self.sex = row.get("SEX","")
@@ -560,12 +564,25 @@ class StudentScreen(ctk.CTkFrame):
         vsb.pack(side="right", fill="y")
 
         # Adjust column widths for curriculum tree
-        curriculum_column_widths = {"Course No.": 130, "Descriptive Title": 300,
-            "Year Level": 90, "Units": 80, "Lec": 80, "Lab": 80, "Pre-requisite": 150, "Grade": 90}
+        curriculum_column_widths = {
+            "Course No.": 130,
+            "Descriptive Title": 300,
+            "Year Level": 90,
+            "Units": 80,
+            "Lec": 80,
+            "Lab": 80,
+            "Pre-requisite": 150,
+            "Grade": 90
+        }
 
         for column in table_curriculum:
             self.curriculum_tree.heading(column, text=column)
-            self.curriculum_tree.column(column, width=curriculum_column_widths.get(column, 150), anchor='center',stretch=True)
+            self.curriculum_tree.column(
+                column, 
+                width=curriculum_column_widths.get(column, 150), 
+                anchor='center',
+                stretch=True
+            )
         # Clear existing data
         for item in self.curriculum_tree.get_children():
             self.curriculum_tree.delete(item)
@@ -674,67 +691,62 @@ class StudentScreen(ctk.CTkFrame):
         return ""
     
     def enable_enrollment_and_save(self, id_no):
-        #Enables the enrollment checkbox and updates the database with the enrolled year.
+        """
+        Enables the enrollment checkbox and updates the database with the enrolled year.
+        """
         # Enable the checkbox
-        if hasattr(self, 'enroll_var'):
-            self.enroll_var.set(True)
-            self.enroll_checkbox.configure(state="normal")
-            self.update_enroll_label()
+        RegularStudent.enroll_var.set(True)
+        RegularStudent.enroll_checkbox.configure(state="normal")
+        RegularStudent.update_enroll_label()
 
         # Get current year and the next academic year
         enrolled_year = datetime.now().year
         to_be_enrolled_years = f"{enrolled_year}-{enrolled_year + 1}"  # Example: "2025-2026"
 
-        # Fetch student details
-        db_handler = DatabaseHandler()
+
         try:
-            student_data = db_handler.fetch_student_data(id_no, self.selected_year_semester.get())
+            student_data = StudentScreen.db_handler.fetch_student_data(id_no, self.selected_year_semester.get())
 
             if student_data and student_data["curriculum_data"]:
+                student_info = student_data["curriculum_data"][0]  # Assuming we use the first entry
+                last_name = student_info.get("LAST_NAME", "")
+                first_name = student_info.get("FIRST_NAME", "")
+                middle_name = student_info.get("MIDDLE_NAME", "")
+                bday = student_info.get("BIRTHDAY", "")
+
                 # Save to the database
-                self.saving_student(id_no, enrolled_year, to_be_enrolled_years)
-                messagebox.showinfo("Success", "Student enrollment status updated.")
+                self.saving_student(last_name, first_name, middle_name, [student_info], enrolled_year, bday, to_be_enrolled_years)
+                CTkMessagebox(title="Success", message="Student enrollment status updated.")
             else:
-                messagebox.showerror("Error", "No student data found.")
+                CTkMessagebox(title="Error", message="No student data found.")
 
         except Exception as e:
-            messagebox.showerror("Database Error", f"Failed to update enrollment status: {str(e)}")
-    def saving_student(self, id_no, enrolled_year, school_year):
-        """Save the student's enrollment record.
-        :param id_no: Student ID number
-        :param enrolled_year: Numeric year (e.g., 2025)
-        :param school_year: School year string (e.g., '2025-2026')"""
-        db_handler = DatabaseHandler()
-        try:
-            db_handler.create_enrollment_table()
-            db_handler.save_enrollment(id_no, enrolled_year, school_year)
-        except Exception as e:
-            messagebox.showerror("Database Error", f"Failed to save enrollment: {str(e)}")
-            
+            CTkMessagebox(title="Database Error", message=f"Failed to update enrollment status: {str(e)}")
+
+class PrintRegular:
     def print_students(self):
-        self.enroll_var.set(True)
-        self.update_enroll_label()
+        RegularStudent.enroll_var.set(True)
+        RegularStudent.update_enroll_label()
         if not hasattr(self, 'selected_id_no'):
-            messagebox.showinfo("No Student Selected", "Please search for a student first.")
+            CTkMessagebox(title="No Student Selected", message="Please search for a student first.")
             return
 
-        id_no = self.selected_id_no
-        year_level = self.selected_year_semester.get()
+        id_no = SearchRegular.selected_id_no
+        year_level = RegularStudent.selected_year_semester.get()
 
         if not year_level:
-            messagebox.showerror("Input Error", "Please select a year and semester.")
+            CTkMessagebox(title="Input Error", message="Please select a year and semester.")
             return
 
-        db_handler = DatabaseHandler()
-        self.enable_enrollment_and_save(id_no)
+        SearchRegular.enable_enrollment_and_save(id_no)
         try:
-            self.curriculum_data = db_handler.fetch_student_data(id_no, year_level)
+            self.curriculum_data = StudentScreen.db_handler.fetch_student_data(id_no, year_level)
         except Exception as e:
-            messagebox.showerror("Error", f"An error occurred while fetching curriculum data: {str(e)}")
+            CTkMessagebox(title="Error", message=f"An error occurred while fetching curriculum data: {str(e)}")
             return
 
         if not hasattr(self, 'curriculum_data') or not self.curriculum_data:
-            messagebox.showerror("Error", "No curriculum data found")
+            CTkMessagebox(title="Error", message="No curriculum data found")
             return
         
         # Create a new window for printing
@@ -774,19 +786,12 @@ class StudentScreen(ctk.CTkFrame):
         name_frame.pack(fill= "x", pady=(0,10))
 
         curriculum_data = self.curriculum_data.get("curriculum_data",[])
-        if not curriculum_data:
-            messagebox.showerror("Error", "No student data found to print.")
-            print_window.destroy()
-            return
         # Fetch student details for display (assuming only one student is fetched)
         student_details = curriculum_data[0]  # Assuming at least one record exists
         student_name = student_details.get("STUDENT_NAME", "")
         year = student_details.get("YR", "")
         sex = student_details.get("SEX", "")
         age = student_details.get("AGE", "") 
-        parent_mo = student_details.get("PARENT_GUARDIAN", "")
-        cellphone_number = student_details.get("PHONE_NUMBER", "")
-        address = student_details.get("ADDRESS", "")
 
         # Configure the grid columns
         name_frame.columnconfigure(0, weight=1)
@@ -794,13 +799,13 @@ class StudentScreen(ctk.CTkFrame):
         name_frame.columnconfigure(2, weight=1)
 
         # Add labels to the grid
-        ttk.Label(name_frame, text=f"Name:  {student_name}", font=("Times New Roman", 12)).grid(row=0, column=0, sticky="w")
-        ttk.Label(name_frame, text=f"Sex:  {sex}", font=("Times New Roman", 12)).grid(row=0, column=1, sticky="we")
-        ttk.Label(name_frame, text=f"Age:  {age}", font=("Times New Roman", 12)).grid(row=0, column=2, sticky="we")
-        ttk.Label(left_frame, text=f"Course/Year Level:  {year}", font=("Times New Roman", 12)).pack(anchor="w")
-        ttk.Label(left_frame, text=f"Address:  {address}", font=("Times New Roman", 12)).pack(anchor="w")
-        ttk.Label(left_frame, text=f"Parent/Guardian:  {parent_mo}", font=("Times New Roman", 12)).pack(anchor="w")
-        ttk.Label(left_frame, text=f"Contact No:  +63{cellphone_number}", font=("Times New Roman", 12)).pack(anchor="w")
+        ttk.Label(name_frame, text=f"Name: {student_name}", font=("Times New Roman", 12)).grid(row=0, column=0, sticky="w")
+        ttk.Label(name_frame, text=f"Sex: {sex}", font=("Times New Roman", 12)).grid(row=0, column=1, sticky="we")
+        ttk.Label(name_frame, text=f"Age: {age}", font=("Times New Roman", 12)).grid(row=0, column=2, sticky="we")
+        ttk.Label(left_frame, text=f"Course/Year Level: {year}", font=("Times New Roman", 12)).pack(anchor="w")
+        ttk.Label(left_frame, text="Address:_____________________________", font=("Times New Roman", 12)).pack(anchor="w")
+        ttk.Label(left_frame, text="Parent/Guardian:______________________", font=("Times New Roman", 12)).pack(anchor="w")
+        ttk.Label(left_frame, text="Contact No:__________________________", font=("Times New Roman", 12)).pack(anchor="w")
 
         # Table to display course information
         table_frame = tk.Frame(print_frame, padx=10, pady=10)
@@ -809,7 +814,7 @@ class StudentScreen(ctk.CTkFrame):
         # Create Treeview for course information
         table_columns = ("Course No", "Descriptive Title", "Units", "Faculty")
         self.treeview = ttk.Treeview(table_frame, columns=table_columns, show="headings")
-
+        
         # Set font
         style = ttk.Style()
         style.configure("Treeview.Heading", font=("Times New Roman", 12), background="#4a7a8c")
@@ -821,7 +826,7 @@ class StudentScreen(ctk.CTkFrame):
         self.treeview.pack(expand=True, fill="both")
 
         # Get prerequisite analysis
-        prerequisite_analysis = self.check_prerequisites(self.curriculum_data, self.selected_year_semester.get())
+        prerequisite_analysis = PrerequisiteRegular.check_prerequisites(self.curriculum_data, self.selected_year_semester.get())
 
         total_units = 0
         seen_courses = set()
@@ -875,13 +880,11 @@ class StudentScreen(ctk.CTkFrame):
         cert_label = ttk.Label(cert_frame, text="This is to certify that the student indicated above is qualified to enroll this_______________", font=("Times New Roman", 12))
         cert_label.pack(anchor="w")
 
-        # Create a frame for the signature area
-        signature_frame = tk.Frame(cert_frame, padx=20)
-        signature_frame.pack(side=tk.RIGHT, pady=(30, 10), anchor="se")
+        underscore_label = ttk.Label(cert_frame, text="_"*30, font=("Times New Roman", 12))
+        underscore_label.pack(side=tk.RIGHT, pady=(6, 7), anchor="w")
 
-        # Add the underscore label
-        underscore_label = ttk.Label(signature_frame, text="_______________________", font=("Times New Roman", 11))
-        underscore_label.pack(anchor="e")  # Align to the end (right side)
+        signature_frame = tk.Frame(print_frame, padx=10)
+        signature_frame.pack(side=tk.RIGHT, pady=(1, 30), anchor="w")
 
         ttk.Label(signature_frame, text="Name and Signature of Student", font=("Times New Roman", 11)).pack(anchor="se")
 
@@ -889,8 +892,8 @@ class StudentScreen(ctk.CTkFrame):
         noted_frame = tk.Frame(print_frame, padx=10)
         noted_frame.pack(side=tk.LEFT, pady=(10, 0), anchor="sw")
 
-        ttk.Label(noted_frame, text="Noted:", font=("Times New Roman", 11)).pack(anchor="w", pady=(10, 0))
-        ttk.Label(noted_frame, text="MAREVIC P. NAVA, MSCS", font=("Times New Roman", 11)).pack(anchor="w", pady=(0, 0))
+        ttk.Label(noted_frame, text="Noted:", font=("Times New Roman", 12)).pack(anchor="w", pady=(10, 0))
+        ttk.Label(noted_frame, text="MAREVIC P. NAVA, MSCS", font=("Times New Roman", 11)).pack(anchor="w", pady=(0,0))
         ttk.Label(noted_frame, text="Program Chair, BSCS", font=("Times New Roman", 11)).pack(anchor="w", pady=(0, 10))
 
         # Right side (east)
@@ -909,10 +912,10 @@ class StudentScreen(ctk.CTkFrame):
 
         print_frame.bind("<Configure>", on_canvas_configure)
         print_window.focus_set()
-        print_window.bind('<Control-p>', lambda event: self.print_content(print_window))
+        print_window.bind('<Control-p>', lambda event: PDFprint.print_content(print_window))
 
+class PDFprint:
     def print_content(self, print_window):
-
         # Create a sanitized filename from student name
         def sanitize_filename(name):
             # Remove invalid filename characters and replace spaces with underscores
@@ -931,34 +934,27 @@ class StudentScreen(ctk.CTkFrame):
         pdf_path = os.path.join(temp_dir, pdf_filename)
 
         # Year level mapping
-        year_mapping = {'1': '1st Year', '2': '2nd Year', '3': '3rd Year', '4': '4th Year'}
+        year_mapping = {
+            '1': '1st Year',
+            '2': '2nd Year',
+            '3': '3rd Year',
+            '4': '4th Year'
+        }
+        
+        # Convert year level to proper format
         formatted_year = year_mapping.get(str(self.year_level), self.year_level)
         # Get current school year
-        db_handler = DatabaseHandler()
-        current_school_year = db_handler.get_latest_school_year(self.selected_id_no)
+        current_school_year = StudentScreen.db_handler.get_latest_school_year(self.selected_id_no)
 
         # Create the PDF
         c = canvas.Canvas(pdf_path, pagesize=A4)
-        c.setTitle(pdf_filename)
         width, height = A4
 
         pdfmetrics.registerFont(TTFont('TimesNewRoman', 'C://Windows//Fonts//times.ttf'))
         pdfmetrics.registerFont(TTFont('TimesNewRoman-Bold', 'timesbd.ttf'))
         c.setFont('TimesNewRoman', 12)
-        curriculum_data = self.curriculum_data.get("curriculum_data",[])
-        if not curriculum_data:
-            messagebox.showerror("Error", "No student data found to print.")
-            print_window.destroy()
-            return
-        student_details = curriculum_data[0]
-        student_name = student_details.get("STUDENT_NAME", "")
-        year = student_details.get("YR", "")
-        sex = student_details.get("SEX", "")
-        age = student_details.get("AGE", "") 
-        parent_mo = student_details.get("PARENT_GUARDIAN", "")
-        cellphone_number = student_details.get("PHONE_NUMBER", "")
-        address = student_details.get("ADDRESS", "")
-        image_path = LoginForm.resource_path("Image/Header.jpg")  # Update this path to your image
+
+        image_path = "Image/Header.jpg"  # Update this path to your image
         header_height = 80  
         c.drawImage(image_path, 0, height - header_height, width=width, height=header_height)
 
@@ -978,17 +974,17 @@ class StudentScreen(ctk.CTkFrame):
         # Reset the font to normal
         c.setFont("TimesNewRoman", 14)
 
-        c.drawString(40, y, f"Name: {student_name}")
-        c.drawString(285, y, f"Sex: {sex}")
-        c.drawString(450, y,f"Age: {age}")
+        c.drawString(40, y, f"Name: {SearchRegular.student_name}")
+        c.drawString(285, y, f"Sex: {SearchRegular.sex}")
+        c.drawString(450, y,f"Age: {SearchRegular.age}")
         y -= 20
-        c.drawString(40, y, f"Course/Year Level: {self.year_level}")
+        c.drawString(40, y, f"Course/Year Level: {SearchRegular.year_level}")
         y -= 20
-        c.drawString(40, y, f"Address: {address}")
+        c.drawString(40, y, "Address:____________________________")
         y -= 20
-        c.drawString(40, y, f"Parent/Guardian: {parent_mo}")
+        c.drawString(40, y, "Parent/Guardian:______________________")
         y -= 20
-        c.drawString(40, y, f"Contact No: +63{cellphone_number}")
+        c.drawString(40, y, "Contact No:__________________________")
         y -= 20
 
 
@@ -999,7 +995,7 @@ class StudentScreen(ctk.CTkFrame):
         seen_rows = set()
 
         # Get prerequisite analysis
-        prerequisite_analysis = self.check_prerequisites(self.curriculum_data, self.selected_year_semester.get())
+        prerequisite_analysis = PrerequisiteRegular.check_prerequisites(self.curriculum_data, self.selected_year_semester.get())
 
         # Add current semester courses
         for subject in prerequisite_analysis['enrollable']:
@@ -1098,8 +1094,8 @@ class StudentScreen(ctk.CTkFrame):
         c.drawRightString(462, y, "College Registrar")        
         
         # Draw footer image
-        footer_image_path = LoginForm.resource_path("Image/Foota.jpg")  # Update this path to your footer image
-        footer_height = 80  # Adjust height as needed
+        footer_image_path = "Image/Footer.jpg"  # Update this path to your footer image
+        footer_height = 50  # Adjust height as needed
         c.drawImage(footer_image_path, 0, 0, width=width, height=footer_height)
         # Save the PDF
         c.save()
@@ -1111,88 +1107,89 @@ class StudentScreen(ctk.CTkFrame):
                     if os.path.exists(pdf_path):
                         subprocess.run([chrome_path, pdf_path], shell=False)
                     else:
-                        messagebox.showerror("Printing Error", "PDF file not found.")
+                        CTkMessagebox(title="Printing Error", message="PDF file not found.")
                 else:
                     chrome_path = r'c:/Program Files/Google/Chrome/Application/chrome.exe'
                     if os.path.exists(chrome_path):
                         if os.path.exists(pdf_path):
                             subprocess.run([chrome_path, pdf_path], shell=False)
                         else:
-                            messagebox.showerror("Printing Error", "PDF file not found.")
+                            CTkMessagebox(title="Printing Error", message="PDF file not found.")
                     else:
-                        messagebox.showerror("Printing Error", "Google Chrome executable not found.")
+                        CTkMessagebox(title="Printing Error", message="Google Chrome executable not found.")
             else:
-                messagebox.showerror("Printing Error", "Printing is only supported on Windows.")
+                CTkMessagebox(title="Printing Error", message="Printing is only supported on Windows.")
         except Exception as e:
-            messagebox.showerror("Printing Error", f"An error occurred while printing: {str(e)}")
+            CTkMessagebox(title="Printing Error", message=f"An error occurred while printing: {str(e)}")
         finally:
             print_window.destroy()
-        
+
+class IrregularStudent:        
     def show_search_irregular(self):
         # Clear search frame before showing new search bar
-        for widget in self.search_frame.winfo_children():
+        for widget in StudentScreen.search_frame.winfo_children():
             widget.destroy()
  
         # Search label
-        ctk.CTkLabel(self.search_frame, text="Irregular Students ID NO:",font=ctk.CTkFont(size=14)).pack(side="left", padx=5)
+        ctk.CTkLabel(StudentScreen.search_frame, text="Irregular Students ID NO:",font=ctk.CTkFont(size=14)).pack(side="left", padx=5)
         def validate_input(new_value):
             # Allow only letters, numbers, and hyphen
             return re.match(r'^[a-zA-Z0-9-]*$', new_value) is not None
 
         # Search entry
         self.search_var = ctk.StringVar()
-        self.search_entry = ctk.CTkEntry( self.search_frame, corner_radius=20 ,textvariable=self.search_var,  width=200,  height=32,  placeholder_text="Enter ID", validate="key", validatecommand=(self.register(validate_input), '%P'))
+        self.search_entry = ctk.CTkEntry( StudentScreen.search_frame, corner_radius=20 ,textvariable=self.search_var,  width=200,  height=32,  placeholder_text="Enter ID", validate="key", validatecommand=(self.register(validate_input), '%P'))
         self.search_entry.pack(side="left", padx=5)
 
-        search_icon = Image.open(LoginForm.resource_path("icons/searchs.png"))
+        search_icon = Image.open("icons/searchs.png")
         self.search_icons = ctk.CTkImage(light_image=search_icon, dark_image=search_icon,size=(30,30))
-        search_button = ctk.CTkButton( self.search_frame, text="Search",image=self.search_icons, command=self.search_student_irregular, text_color="black", fg_color="transparent", hover_color="grey70", border_width=1, width=100, height=32)
+        search_button = ctk.CTkButton( StudentScreen.search_frame, text="Search",image=self.search_icons, command=self.search_student_irregular, text_color="black", fg_color="transparent", hover_color="grey70", border_width=1, width=100, height=32)
         search_button.pack(side="left", padx=(0, 5))
 
         # Year and Semester dropdown
         self.selected_year_semester = ctk.StringVar()
-        self.year_semester_combobox = ctk.CTkComboBox(self.search_frame, values=['1.1', '1.2', '2.1', '2.2', '3.1', '3.2', '4.1', '4.2'],variable=self.selected_year_semester, width=100, height=32, state="readonly",command=lambda choice: self.check_enrollment_irregular(None))
+        self.year_semester_combobox = ctk.CTkComboBox(StudentScreen.search_frame, values=['1.1', '1.2', '2.1', '2.2', '3.1', '3.2', '4.1', '4.2'],variable=self.selected_year_semester, width=100, height=32, state="readonly",command=lambda choice: self.check_enrollment_irregular(None))
         self.year_semester_combobox.pack(side="left", padx=5)
         self.year_semester_combobox.set("Select")  # Set default text
 
-        print_icon = Image.open(LoginForm.resource_path("icons/prints.png"))
+        print_icon = Image.open("icons/prints.png")
         self.print_icons =ctk.CTkImage(light_image=print_icon, dark_image=print_icon, size=(30, 30))
-        self.print_button = ctk.CTkButton( self.search_frame, text="Print", image=self.print_icons ,command=self.print_students_irregular, fg_color="transparent", hover_color="grey70", border_width=1, text_color="black", width=100,height=32)
+        self.print_button = ctk.CTkButton( StudentScreen.search_frame, text="Print", image=self.print_icons ,command=SearchIrregular.print_students_irregular, fg_color="transparent", hover_color="grey70", border_width=1, text_color="black", width=100,height=32)
         self.print_button.pack(side="left", padx=(0, 5))
 
         # Bind the Enter key to search functionality
-        self.search_entry.bind("<Return>", lambda event: self.search_student_irregular())
+        self.search_entry.bind("<Return>", lambda event: StudentScreen.search_student_irregular())
         
         # Checkbox for enrollment status
         self.enroll_vars = ctk.BooleanVar()
-        self.enroll_checkboxs = ctk.CTkCheckBox(self.search_frame, text="", text_color="white",variable=self.enroll_vars, command=self.update_enroll_labels, state="disabled")
+        self.enroll_checkboxs = ctk.CTkCheckBox(StudentScreen.search_frame, text="", text_color="white",variable=self.enroll_vars, command=self.update_enroll_labels, state="disabled")
         self.enroll_checkboxs.pack(side="left", padx=5)
         
         # Enrollment status label
-        self.enroll_labels = ctk.CTkLabel(self.search_frame, text="Enroll", font=ctk.CTkFont(size=14))
+        self.enroll_labels = ctk.CTkLabel(StudentScreen.search_frame, text="Enroll", font=ctk.CTkFont(size=14))
         self.enroll_labels.place(x=725, y=6)
     
     def update_enroll_labels(self):
         self.enroll_labels.configure(text="Enrolled" if self.enroll_vars.get() else "Enroll")
-    
+
+class EnrollmentIrregular:
     def check_enrollment_irregular(self, event=None):
-        id_no = self.search_var.get().strip()
-        selected_year_level = self.selected_year_semester.get().strip()
+        id_no = IrregularStudent.search_var.get().strip()
+        selected_year_level = IrregularStudent.selected_year_semester.get().strip()
         
         if not id_no:
             CTkMessagebox(title="Input Error", message="Please Enter a student ID_NO")
-            self.print_button.configure(state="disabled")
+            IrregularStudent.print_button.configure(state="disabled")
             return None
 
-        db_handler = DatabaseHandler()
         try:
             # Fetch all student data from appraised_curriculum
-            appraised_data = db_handler.fetch_irregular_students(id_no)
+            appraised_data = StudentScreen.db_handler.fetch_irregular_students(id_no)
 
             if not appraised_data:
                 logging.info(f"No data found for ID_NO: {id_no}. Allowing new enrollment.")
                 CTkMessagebox(title="Enrollment Status", message="No records found. Student can enroll.")
-                self.print_button.configure(state="normal")
+                IrregularStudent.print_button.configure(state="normal")
                 return appraised_data
 
             # Prepare data for clustering
@@ -1203,7 +1200,10 @@ class StudentScreen(ctk.CTkFrame):
                 year, semester = map(int, year_level.split('.'))
                 return year + (semester / 10)  # e.g., 3.1 becomes 3.1, 3.2 becomes 3.2
 
-            year_levels = np.array([convert_year_level_to_numeric(record['year_level']) for record in appraised_data]).reshape(-1, 1)
+            year_levels = np.array([
+                convert_year_level_to_numeric(record['year_level']) 
+                for record in appraised_data
+            ]).reshape(-1, 1)
             
             # Apply Agglomerative Clustering
             clustering_model = AgglomerativeClustering(n_clusters=1, metric='euclidean', linkage='ward')
@@ -1213,9 +1213,12 @@ class StudentScreen(ctk.CTkFrame):
             # Determine the next semester based on completed courses
             def suggest_next_semester(data, labels):
                 # Semester progression mapping
-                semester_progression = {'1.1': '1.2', '1.2': '2.1', 
-                    '2.1': '2.2', '2.2': '3.1', '3.1': '3.2', '3.2': '4.1', 
-                    '4.1': '4.2', '4.2': 'Graduate'}
+                semester_progression = {
+                    '1.1': '1.2', '1.2': '2.1', 
+                    '2.1': '2.2', '2.2': '3.1', 
+                    '3.1': '3.2', '3.2': '4.1', 
+                    '4.1': '4.2', '4.2': 'Graduate'
+                }
 
                 # Track semester completion and labels
                 semester_info = {}
@@ -1223,14 +1226,23 @@ class StudentScreen(ctk.CTkFrame):
                     year_level = str(record['year_level'])
                     
                     # Check if grades indicate course completion
-                    is_completed = (record['grades'] not in ['0.00'] and (isinstance(record['grades'], (int, float, Decimal)) and float(record['grades']) >= 1.00) or
-                        (isinstance(record['grades'], str) and record['grades'] != '' and float(record['grades']) >= 1.00))
+                    is_completed = (
+                        record['grades'] not in ['', '0.00'] and 
+                        (isinstance(record['grades'], (int, float, Decimal)) and float(record['grades']) >= 1.0) or
+                        (isinstance(record['grades'], str) and record['grades'] != '' and float(record['grades']) >= 1.0)
+                    )
                     
                     # Store semester information with its cluster label
-                    semester_info[year_level] = {'completed': is_completed,'label': labels[i]}
+                    semester_info[year_level] = {
+                        'completed': is_completed,
+                        'label': labels[i]
+                    }
 
                 # Sort semesters by year and semester
-                sorted_semesters = sorted(semester_info.keys(), key=lambda x: (int(x.split('.')[0]), int(x.split('.')[1])))
+                sorted_semesters = sorted(
+                    semester_info.keys(), 
+                    key=lambda x: (int(x.split('.')[0]), int(x.split('.')[1]))
+                )
 
                 # Find the most recent completed semester in the same cluster
                 current_cluster = labels[0]  # Use the first label as reference
@@ -1245,14 +1257,15 @@ class StudentScreen(ctk.CTkFrame):
                         # Validate next semester
                         while next_semester:
                             # Check if next semester exists in original data and is not completed
-                            if (next_semester in semester_info and not semester_info[next_semester]['completed']):
+                            if (next_semester in semester_info and 
+                                not semester_info[next_semester]['completed']):
                                 return next_semester
                             
                             # Move to the next semester in progression
                             next_semester = semester_progression.get(next_semester)
 
                 # Fallback: return the first semester if no progression found
-                return sorted_semesters[0]
+                return sorted_semesters[0] if sorted_semesters else '1.1'
 
             # Get suggested semester
             suggested_semester = suggest_next_semester(appraised_data, labels)
@@ -1266,7 +1279,6 @@ class StudentScreen(ctk.CTkFrame):
                 # Provide feedback if selected semester differs from suggested
                 if selected_year_level != suggested_semester:
                     CTkMessagebox(title="Semester Suggestion", message=f"Recommended semester is {suggested_semester}. Please verify.")
-
             # Enable print button
             self.print_button.configure(state="normal")
 
@@ -1275,18 +1287,23 @@ class StudentScreen(ctk.CTkFrame):
         except Exception as e:
             logging.error(f"Enrollment check error: {str(e)}")
             CTkMessagebox(title="Database Error", message=f"An error occurred while checking enrollment status: {str(e)}")
-            self.print_button.configure(state="disabled")
+            IrregularStudent.print_button.configure(state="disabled")
             return None
-                                                
+
+class PrerequisiteIrregular:                                               
     def check_prerequisites_irregular(self, appraised_data, selected_year_semester):
         enrollable_subjects = []
         prerequisite_subjects = []
         corequisite_subjects = []
         failed_subjects = []
         no_grade_courses = []
+
+        # Define year level order and mappings
+        year_levels = ['1.1', '1.2', '2.1', '2.2', '3.1', '3.2', '4.1', '4.2']
         
         # Get current year and semester
         current_year = selected_year_semester.split('.')[0]
+        current_semester = selected_year_semester.split('.')[1]
 
         def is_current_or_previous_year(year_level):
             """Check if the year level is current or previous"""
@@ -1295,17 +1312,23 @@ class StudentScreen(ctk.CTkFrame):
                 return int(year) <= int(current_year)
             except (ValueError, AttributeError, IndexError):
                 return False
-
+        def is_current_or_previous_sem(year_level):
+            try:
+                semester = year_level.split('.')[1]
+                return int(semester) <= int(current_semester)
+            except (ValueError, AttributeError, IndexError):
+                return False
+            
         def should_include_subject(subject):
             """Check if subject should be included based on grade and year level"""
-            grade = str(subject.get('grades', '0.00')).strip()
+            grade = str(subject.get('grades', '0.00', '5.00')).strip()
             year_level = str(subject.get('year_level', '')).strip()
             
             try:
                 grade_decimal = Decimal(grade)
                 # Only include if grade is 0.00 and year level is current or previous
-                return (grade_decimal == Decimal('0.00') and 
-                        is_current_or_previous_year(year_level))
+                return (grade_decimal == Decimal('0.00' or '5.00') and 
+                        is_current_or_previous_year(year_level) and is_current_or_previous_sem(year_level))
             except (InvalidOperation, TypeError):
                 return False
 
@@ -1333,10 +1356,15 @@ class StudentScreen(ctk.CTkFrame):
             
             try:
                 grade_decimal = Decimal(grade)
-                requirement_status[course_no] = {'grade': grade_decimal,
-                    'completed': grade_decimal > Decimal('0.00') and grade_decimal != Decimal('5.00')}
+                requirement_status[course_no] = {
+                    'grade': grade_decimal,
+                    'completed': grade_decimal > Decimal('0.00') and grade_decimal != Decimal('5.00')
+                }
             except (InvalidOperation, TypeError):
-                requirement_status[course_no] = {'grade': Decimal('0.00'),'completed': False}
+                requirement_status[course_no] = {
+                    'grade': Decimal('0.00'),
+                    'completed': False
+                }
 
         # Main processing loop
         for subject in appraised_data:
@@ -1351,8 +1379,12 @@ class StudentScreen(ctk.CTkFrame):
 
             # Check requirements
             if course_no in course_requirements:
+                missing_reqs = []
                 for req in course_requirements[course_no]:
-                    req_subject = next((s for s in appraised_data if s.get('course_no', '').strip() == req), None)
+                    req_subject = next(
+                        (s for s in appraised_data if s.get('course_no', '').strip() == req), 
+                        None
+                    )
                     if req_subject and should_include_subject(req_subject):
                         if requirement_type[course_no] == 'prerequisite':
                             if req_subject not in prerequisite_subjects:
@@ -1386,41 +1418,51 @@ class StudentScreen(ctk.CTkFrame):
         for subj in corequisite_subjects:
             print(f"  - {subj.get('course_no')}: Year {subj.get('year_level')}")
 
-        return {
-            'enrollable_subject': enrollable_subjects,
+        return {'enrollable_subject': enrollable_subjects,
             'prerequisite_subject': prerequisite_subjects,
             'corequisite_subject': corequisite_subjects,
             'failed_subject': failed_subjects,
             'no_grade_course': no_grade_courses}
 
+class SearchIrregular:
     def search_student_irregular(self):
-        identifier = self.search_var.get().strip().capitalize()
+        identifier = IrregularStudent.search_var.get().strip().capitalize()
         if not identifier:
-            messagebox.showerror("Input Error", "Please enter a valid id no  or last name")
+            CTkMessagebox(title="Input Error", message="Please enter a valid id no  or last name")
             return
 
         # Clear any previous widgets
-        for widget in self.student_list_frame.winfo_children():
+        for widget in StudentScreen.student_list_frame.winfo_children():
             widget.destroy() 
 
         is_id_number = bool(re.match(r'^[\d-]+$', identifier))
         is_name = bool(re.match(r'^[a-zA-Z\s]+$', identifier))
 
         if not (is_id_number or is_name):
-            messagebox.showerror("Input Error", "Invalid format. Please enter either:\n- ID Number (numbers and hyphens only)\n- Last Name (letters only)")
+            CTkMessagebox(title="Input Error", message="Invalid format. Please enter either:\n- ID Number (numbers and hyphens only)\n- Last Name (letters only)")
             return
-        year_level = self.selected_year_semester.get()
+        year_level = IrregularStudent.selected_year_semester.get()
 
-        db_handler = DatabaseHandler()
         try:
-            self.appraised_data = db_handler.fetch_irregular_students(identifier)
+            self.appraised_data = StudentScreen.db_handler.fetch_irregular_students(identifier)
             if self.appraised_data:
                 # Get current year from appraised_curriculum
                 current_yr = self.appraised_data[0].get('year')  # This gets the 'year' column value
                 print(f"Student's current year from appraised curriculum: {current_yr}")
                 
+                # Set available semesters based on current year
+                if current_yr:
+                    # For the current year level, show both semesters
+                    current_year_sems = [f"{current_yr}.1", f"{current_yr}.2"]
+                    IrregularStudent.selected_year_semester.set(current_year_sems[0])  # Default to first semester
+                    print(f"Setting semester to: {current_year_sems[0]}")
+                else:
+                    IrregularStudent.selected_year_semester.set("Select")
+                    print("No year level found in appraised curriculum")
+
+
             # Create a frame to hold the student data and curriculum data
-            student_frame = tk.Frame(self.student_list_frame)
+            student_frame = tk.Frame(StudentScreen.student_list_frame)
             student_frame.pack(fill="both", expand=True)
 
             style = ttk.Style()
@@ -1431,7 +1473,13 @@ class StudentScreen(ctk.CTkFrame):
             self.tree = ttk.Treeview(student_frame, columns=table_student, show='headings', height=2)
             self.tree.pack(fill="both", expand=True)
 
-            column_widths = {"ID NO": 130, "STUDENT NAME": 300, "YEAR": 80, "AGE": 80, "SEX": 80, "EMAIL_ADDRESS": 300}
+            column_widths = {
+                "ID NO": 130,
+                "STUDENT NAME": 300,
+                "YEAR": 80,
+                "AGE": 80,
+                "SEX": 80,
+                "EMAIL_ADDRESS": 300}
 
             for column in table_student:
                 self.tree.heading(column, text=column)
@@ -1446,9 +1494,12 @@ class StudentScreen(ctk.CTkFrame):
                 first_name = student_info.get("first_name", "").strip()
                 middle_name = student_info.get("middle_name", "").strip()
                 student_name = f"{last_name} {first_name} {middle_name}".strip()
-                self.tree.insert("", "end", values=(student_info.get("id_no", ""),
-                    student_name, student_info.get("year", ""),
-                    student_info.get("age", ""), student_info.get("sex", ""), student_info.get("email_address", "")))
+                self.tree.insert("", "end", values=( student_info.get("id_no", ""),
+                    student_name, 
+                    student_info.get("year", ""),
+                    student_info.get("age", ""),
+                    student_info.get("sex", ""),
+                    student_info.get("email_address", "")))
                 self.student_name_irreg = student_name            
                 self.year = student_info.get("year", "")
                 self.sex_irreg = student_info.get("sex", "")
@@ -1469,13 +1520,23 @@ class StudentScreen(ctk.CTkFrame):
             self.curriculum_tree.configure(yscrollcommand=vsb.set)
             vsb.pack(side="right", fill="y")
 
-            curriculum_column_widths = {"Course No.": 130,"Descriptive Title": 300,
-                "Year Level": 90,"Units": 80,"Lec": 80,
-                "Lab": 80,"Pre-requisite": 150,"Grade": 90}
+            curriculum_column_widths = {
+                "Course No.": 130,
+                "Descriptive Title": 300,
+                "Year Level": 90,
+                "Units": 80,
+                "Lec": 80,
+                "Lab": 80,
+                "Pre-requisite": 150,
+                "Grade": 90}
 
             for column in table_curriculum:
                 self.curriculum_tree.heading(column, text=column)
-                self.curriculum_tree.column(column, width=curriculum_column_widths.get(column, 150), anchor='center',stretch=True)
+                self.curriculum_tree.column(
+                    column, 
+                    width=curriculum_column_widths.get(column, 150), 
+                    anchor='center',
+                    stretch=True)
             # Clear existing data
             for item in self.curriculum_tree.get_children():
                 self.curriculum_tree.delete(item)
@@ -1539,35 +1600,34 @@ class StudentScreen(ctk.CTkFrame):
 
             # Store the retrieved student ID for later use in printing
             self.selected_id_no = identifier
-            self.check_enrollment_irregular()
+
         except Exception as e:
-            messagebox.showerror("Database Error", str(e))
+            CTkMessagebox(title="Database Error", message=str(e))
 
     def print_students_irregular(self):
-        self.enroll_vars.set(True)
-        self.update_enroll_labels()
+        IrregularStudent.enroll_vars.set(True)
+        IrregularStudent.update_enroll_labels()
         if not hasattr(self, 'selected_id_no'):
-            messagebox.showinfo("No Student Selected", "Please search for a student first.")
+            CTkMessagebox(title="No Student Selected", message="Please search for a student first.")
             return
 
         id_no = self.selected_id_no
-        year_level = self.selected_year_semester.get()
+        year_level = IrregularStudent.selected_year_semester.get()
 
         if not year_level:
-            messagebox.showerror("Input Error", "Please select a year and semester.")
+            CTkMessagebox(title="Input Error", message="Please select a year and semester.")
             return
 
-        db_handler = DatabaseHandler()
         try:
             # Fetch irregular student data
-            self.curri_data_irreg = db_handler.fetch_irregular_students(id_no)
+            self.curri_data_irreg = StudentScreen.db_handler.fetch_irregular_students(id_no)
 
         except Exception as e:
-            messagebox.showerror("Error", f"An error occurred while fetching curriculum data: {str(e)}")
+            CTkMessagebox(title="Error", message=f"An error occurred while fetching curriculum data: {str(e)}")
             return
 
         if not self.curri_data_irreg:
-            messagebox.showinfo("No Curriculum Data", "No curriculum data found for the selected semester.")
+            CTkMessagebox(title="No Curriculum Data", message="No curriculum data found for the selected semester.")
             return 
 
         # Create a new window for printing
@@ -1637,10 +1697,15 @@ class StudentScreen(ctk.CTkFrame):
         self.treeview.pack(expand=True, fill="both")
 
         # Create dictionaries to store subjects by their type
-        subject_groups = {'enrollable': [],'no_grade': [],'prerequisite': [],'failed': []}
+        subject_groups = {
+            'enrollable': [],
+            'no_grade': [],
+            'prerequisite': [],
+            'failed': []
+        }
 
         # Check prerequisites
-        prereq_analysis = self.check_prerequisites_irregular(self.curri_data_irreg, self.selected_year_semester.get())
+        prereq_analysis = PrerequisiteIrregular.check_prerequisites_irregular(self.curri_data_irreg, self.selected_year_semester.get())
         total_units = 0
         seen_courses = set()
 
@@ -1649,10 +1714,16 @@ class StudentScreen(ctk.CTkFrame):
             if isinstance(subject, dict):
                 course_no = subject.get('course_no', '')
                 if course_no not in seen_courses:
-                    subject_groups['enrollable'].append({'data': (course_no,
+                    subject_groups['enrollable'].append({
+                        'data': (
+                            course_no,
                             subject.get('descriptive_title', ''),
-                            subject.get('units', ''),''),'tag': '',
-                        'units': subject.get('units', 0)})
+                            subject.get('units', ''),
+                            ''
+                        ),
+                        'tag': '',
+                        'units': subject.get('units', 0)
+                    })
                     seen_courses.add(course_no)
 
         # Define a comprehensive mapping of year levels to allowed no-grade course semesters
@@ -1666,10 +1737,15 @@ class StudentScreen(ctk.CTkFrame):
         }
 
         # Collect no grade courses with semester-based limitation
-        semester_no_grade_courses = {'1.1': [], '1.2': [], '2.1': [], '2.2': [], '3.1': [], '3.2': [], '4.1': [], '4.2': []}
+        semester_no_grade_courses = {
+            '1.1': [], '1.2': [], 
+            '2.1': [], '2.2': [], 
+            '3.1': [], '3.2': [], 
+            '4.1': [], '4.2': []
+        }
 
         # Get the selected year semester
-        selected_year_semester = str(self.selected_year_semester.get())
+        selected_year_semester = str(IrregularStudent.selected_year_semester.get())
 
         # Collect no grade courses
         for subject in prereq_analysis['no_grade_course']:
@@ -1685,9 +1761,15 @@ class StudentScreen(ctk.CTkFrame):
                     # Ensure only one no-grade course is added for the allowed semester
                     if not semester_no_grade_courses[subject_year_level]:
                         subject_groups['no_grade'].append({
-                            'data': (course_no,subject.get('descriptive_title', ''),
+                            'data': (
+                                course_no,
+                                subject.get('descriptive_title', ''),
                                 subject.get('units', 0),
-                                ''),'tag': 'no_grade', 'units': subject.get('units', 0)})
+                                ''
+                            ),
+                            'tag': 'no_grade',
+                            'units': subject.get('units', 0)
+                        })
                         semester_no_grade_courses[subject_year_level].append(course_no)
                         seen_courses.add(course_no)
             
@@ -1696,9 +1778,15 @@ class StudentScreen(ctk.CTkFrame):
                 # For 1.1 and 1.2, allow all no-grade courses
                 if subject_year_level in semester_no_grade_courses and not semester_no_grade_courses[subject_year_level]:
                     subject_groups['no_grade'].append({
-                        'data': (course_no, subject.get('descriptive_title', ''),
+                        'data': (
+                            course_no,
+                            subject.get('descriptive_title', ''),
                             subject.get('units', 0),
-                            ''),'tag': 'no_grade','units': subject.get('units', 0)})
+                            ''
+                        ),
+                        'tag': 'no_grade',
+                        'units': subject.get('units', 0)
+                    })
                     semester_no_grade_courses[subject_year_level].append(course_no)
                     seen_courses.add(course_no)
 
@@ -1707,11 +1795,16 @@ class StudentScreen(ctk.CTkFrame):
         for subject in prereq_analysis['prerequisite_subject']:
             course_no = subject.get('course_no', '')
             if course_no not in seen_courses:
-                subject_groups['prerequisite'].append({'data': (course_no,
+                subject_groups['prerequisite'].append({
+                    'data': (
+                        course_no,
                         subject.get('descriptive_title', ''),
-                        subject.get('units', ''),''),
+                        subject.get('units', ''),
+                        ''
+                    ),
                     'tag': 'prerequisite',
-                    'units': subject.get('units', 0)})
+                    'units': subject.get('units', 0)
+                })
                 seen_courses.add(course_no)
 
         # Collect failed subjects
@@ -1801,7 +1894,7 @@ class StudentScreen(ctk.CTkFrame):
         ttk.Label(received_frame, text="College Registrar", font=("Times New Roman", 11)).pack(anchor="sw", pady=(0, 10), padx=(0, 10))
         
         print_window.focus_set()
-        print_window.bind('<Control-p>', lambda event: self.print_content_irregular(print_window))
+        print_window.bind('<Control-p>', lambda event: PDF_Irregular.print_content_irregular(print_window))
     
     def select_fallback_subject(self):
         # Open a new window to select a fallback subject
@@ -1813,9 +1906,7 @@ class StudentScreen(ctk.CTkFrame):
         subject_listbox = tk.Listbox(fallback_window, selectmode=tk.SINGLE)
         subject_listbox.pack(expand=True, fill="both", padx=10, pady=10)
 
-        # Fetch available subjects from the database
-        db_handler = DatabaseHandler()
-        available_subjects = db_handler.fetch_available_fallback_subjects(self.selected_id_no)
+        available_subjects = StudentScreen.db_handler.fetch_available_fallback_subjects(self.selected_id_no)
 
         # Populate the listbox with available subjects
         for subject in available_subjects:
@@ -1840,7 +1931,7 @@ class StudentScreen(ctk.CTkFrame):
             self.update_total_units()
             window.destroy()  # Close the selection window
         else:
-            messagebox.showwarning("No Selection", "Please select a subject to add.")
+            CTkMessagebox(title="No Selection", message="Please select a subject to add.")
 
     def update_total_units(self):
         total_units = 0
@@ -1866,6 +1957,7 @@ class StudentScreen(ctk.CTkFrame):
         # Add the updated total units row
         self.treeview.insert("", "end", values=("Total", "", total_units, ""))
 
+class PDF_Irregular:
     def print_content_irregular(self, print_window):
         def sanitize_filename(name):
             # Remove invalid filename characters and replace spaces with underscores
@@ -1882,22 +1974,31 @@ class StudentScreen(ctk.CTkFrame):
         # Create the PDF in temp directory with custom filename
         temp_dir = tempfile.gettempdir()
         pdf_path = os.path.join(temp_dir, pdf_filename)
-        year_mapping = {'1': '1st Year','2': '2nd Year','3': '3rd Year','4': '4th Year'}# Convert year level to proper format
+        
+        # Year level mapping
+        year_mapping = {
+            '1': '1st Year',
+            '2': '2nd Year',
+            '3': '3rd Year',
+            '4': '4th Year'
+        }
+        
+        # Convert year level to proper format
         formatted_year = year_mapping.get(str(self.year), self.year)
         # Get current school year
         db_handler = DatabaseHandler()
         current_school_year = db_handler.get_latest_school_year_irregular(self.selected_id_no)
+        
 
         # Create the PDF
         c = canvas.Canvas(pdf_path, pagesize=A4)
-        c.setTitle(pdf_filename)
         width, height = A4
 
         pdfmetrics.registerFont(TTFont('TimesNewRoman', 'C://Windows//Fonts//times.ttf'))
         pdfmetrics.registerFont(TTFont('TimesNewRoman-Bold', 'timesbd.ttf'))
         c.setFont('TimesNewRoman', 12)
 
-        image_path = LoginForm.resource_path("Image/Header.jpg")  # Update this path to your image
+        image_path = "Image/Header.jpg"  # Update this path to your image
         header_height = 80  
         c.drawImage(image_path, 0, height - header_height, width=width, height=header_height)
 
@@ -2014,8 +2115,8 @@ class StudentScreen(ctk.CTkFrame):
         c.drawRightString(462, y, "College Registrar")        
 
         # Draw footer image
-        footer_image_path = LoginForm.resource_path("Image/Foota.jpg")  # Update this path to your footer image
-        footer_height = 80  # Adjust height as needed
+        footer_image_path = "Image/Footer.jpg"  # Update this path to your footer image
+        footer_height = 50  # Adjust height as needed
         c.drawImage(footer_image_path, 0, 0, width=width, height=footer_height)
         c.save()
 
@@ -2026,37 +2127,38 @@ class StudentScreen(ctk.CTkFrame):
                     if os.path.exists(pdf_path):
                         subprocess.run([chrome_path, pdf_path], shell=False)
                     else:
-                        messagebox.showerror("Printing Error", "PDF file not found.")
+                        CTkMessagebox(title="Printing Error", message="PDF file not found.")
                 else:
-                    messagebox.showerror("Printing Error", "Google Chrome executable not found.")
+                    CTkMessagebox(title="Printing Error", message="Google Chrome executable not found.")
             else:
-                messagebox.showerror("Printing Error", "Printing is only supported on Windows.")
+                CTkMessagebox(title="Printing Error", message="Printing is only supported on Windows.")
         except Exception as e:
-            messagebox.showerror("Printing Error", f"An error occurred while printing: {str(e)}")
+            CTkMessagebox(title="Printing Error", message=f"An error occurred while printing: {str(e)}")
         finally:
             print_window.destroy()
 
+class StudentImport:
     def import_students(self):
         # Clear student list frame
-        for widget in self.student_list_frame.winfo_children():
+        for widget in StudentScreen.student_list_frame.winfo_children():
             widget.destroy()
 
-        select_icon = Image.open(LoginForm.resource_path("icons/select.png"))
+        select_icon = Image.open("icons/select.png")
         self.select_icon =ctk.CTkImage(light_image=select_icon, dark_image=select_icon, size=(20, 20))
-        ctk.CTkLabel(self.student_list_frame, text="Select a file to import:", image=self.select_icon,compound="left",font=ctk.CTkFont(size=14)).pack(pady=10)
+        ctk.CTkLabel(StudentScreen.student_list_frame, text="Select a file to import:", image=self.select_icon,compound="left",font=ctk.CTkFont(size=14)).pack(pady=10)
 
         # File selection frame
-        file_frame = ctk.CTkFrame(self.student_list_frame, fg_color="transparent")
+        file_frame = ctk.CTkFrame(StudentScreen.student_list_frame, fg_color="transparent")
         file_frame.pack(fill="x", padx=20, pady=5)
 
         self.file_entry = ctk.CTkEntry(file_frame,width=400,height=32,placeholder_text="Select CSV file...")
         self.file_entry.pack(side="left", padx=(0, 10))
 
-        browse_icon = Image.open(LoginForm.resource_path("icons/browse.png"))
+        browse_icon = Image.open("icons/browse.png")
         self.browse_icon =ctk.CTkImage(light_image=browse_icon, dark_image=browse_icon, size=(20, 20))
         ctk.CTkButton(file_frame,text="Browse", image=self.browse_icon,command=self.browse_file, width=100, height=32).pack(side="left", padx=5)
 
-        import_icon = Image.open(LoginForm.resource_path("icons/import.png"))
+        import_icon = Image.open("icons/import.png")
         self.import_icon =ctk.CTkImage(light_image=import_icon, dark_image=import_icon, size=(20, 20))
         ctk.CTkButton(file_frame, text="Import", image=self.import_icon ,command=self.import_students_callback, width=100, height=32).pack(side="left", padx=5)
 
@@ -2064,18 +2166,29 @@ class StudentScreen(ctk.CTkFrame):
         year_frame = ctk.CTkFrame(file_frame, fg_color="transparent")
         year_frame.pack(side="left", padx=5)
         
-        ctk.CTkLabel(year_frame,text="Enroll for Year:",font=ctk.CTkFont(size=12)).pack(side="left", padx=5)
+        ctk.CTkLabel(
+            year_frame,
+            text="Enroll for Year:",
+            font=ctk.CTkFont(size=12)
+        ).pack(side="left", padx=5)
 
         # Create list of years from 2020 to 2099
         years = [str(year) for year in range(2020, 2100)]
         self.enrolled_year_var = ctk.StringVar()
         self.enrolled_year_var.set("Select Year")  # Set default text
         
-        year_dropdown = ctk.CTkComboBox(year_frame,values=years,variable=self.enrolled_year_var,width=100,height=32,state="readonly")
+        year_dropdown = ctk.CTkComboBox(
+            year_frame,
+            values=years,
+            variable=self.enrolled_year_var,
+            width=100,
+            height=32,
+            state="readonly"
+        )
         year_dropdown.pack(side="left", padx=5)
 
         # Treeview frame
-        treeview_frame = ctk.CTkFrame(self.student_list_frame)
+        treeview_frame = ctk.CTkFrame(StudentScreen.student_list_frame)
         treeview_frame.pack(fill="both", expand=True, padx=20, pady=10)
 
         # Scrollbars
@@ -2099,15 +2212,21 @@ class StudentScreen(ctk.CTkFrame):
         treeview_scrollbar_x.config(command=self.treeview.xview)
 
         # Configure columns (remove ENROLLED_YEAR from display)
-        self.columns = ('ID_NO', 'STUDENT_NAME', 'YR', 'AGE', 'BIRTHDAY', 'SEX', 'PARENT_GUARDIAN', 'PHONE_NUMBER','EMAIL_ADDRESS', 'SHS', 'ADDRESS')
+        self.columns = ('ID_NO', 'STUDENT_NAME', 'YR', 'AGE', 'SEX', 'EMAIL_ADDRESS', 'SHS', 'ADDRESS')
         self.treeview['columns'] = self.columns
         self.treeview['show'] = 'headings'  
 
         # Configure headings and columns (remove ENROLLED_YEAR)
-        column_widths = {'ID_NO': (80, tk.NO),'STUDENT_NAME': (200, tk.YES),
-            'YR': (50, tk.NO),'AGE': (50, tk.NO),'BIRTHDAY': (100, tk.NO),
-            'SEX': (50, tk.NO),'PARENT_GUARDIAN': (150, tk.YES),'PHONE_NUMBER': (120, tk.NO),
-            'EMAIL_ADDRESS': (200, tk.YES),'SHS': (100, tk.YES),'ADDRESS': (200, tk.YES)}
+        column_widths = {
+            'ID_NO': (80, tk.NO),
+            'STUDENT_NAME': (200, tk.YES),
+            'YR': (50, tk.NO),
+            'AGE': (50, tk.NO),
+            'SEX': (50, tk.NO),
+            'EMAIL_ADDRESS': (200, tk.YES),
+            'SHS': (100, tk.YES),
+            'ADDRESS': (200, tk.YES)
+        }
 
         for col in self.columns:
             self.treeview.heading(col, text=col)
@@ -2129,7 +2248,7 @@ class StudentScreen(ctk.CTkFrame):
             # Validate year selection first
             enrolled_year = self.enrolled_year_var.get()
             if enrolled_year == "Select Year":
-                messagebox.showerror("Error", "Please select an enrollment year.")
+                CTkMessagebox(title="Error", message="Please select an enrollment year.")
                 return
             """Ang kung mag print ka naga change ya font ka akun nga treeview kay uhon ko ni makapuli ko jan 1, 2025
             subong ay dec 31 , 2024 11:57pm 3 minutes bag o ang new year"""
@@ -2160,16 +2279,14 @@ class StudentScreen(ctk.CTkFrame):
                     # Clear existing data
                     self.treeview.delete(*self.treeview.get_children())
 
+                    # Insert display data into treeview (without ENROLLED_YEAR)
                     for i, row in enumerate(display_data):
                         values = [
                             row.get('ID_NO', ''),
-                            row.get('STUDENT_NAME', ''),
+                            row.get('STUDENT_NAME', ''),  # Combined name for display only
                             row.get('YR', ''),
                             row.get('AGE', ''),
-                            row.get('BIRTHDAY', ''),
                             row.get('SEX', ''),
-                            row.get('PARENT_GUARDIAN', ''),
-                            row.get('PHONE_NUMBER', ''),
                             row.get('EMAIL_ADDRESS', ''),
                             row.get('SHS', ''),
                             row.get('ADDRESS', '')
@@ -2181,9 +2298,9 @@ class StudentScreen(ctk.CTkFrame):
                     db_handler = DatabaseHandler()
                     db_handler.insert_students('student_information', data)
 
-                    messagebox.showinfo("Success", "Students imported successfully!")
+                    CTkMessagebox(title="Success", message="Students imported successfully!")
             except csv.Error as err:
-                messagebox.showerror("Error", "Error reading CSV file: " + str(err))
+                CTkMessagebox(title="Error", message="Error reading CSV file: " + str(err))
         else:
-            messagebox.showerror("Error", "Please select a file to import.")
-            messagebox.showerror("Error", "Please select a file to import.")
+            CTkMessagebox(title="Error", message="Please select a file to import.")
+  

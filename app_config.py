@@ -1,8 +1,8 @@
 #database
-host='localhost', #192.168.254.125
-user='root',
-password='', 
-database='department',
+host='rdedev.capsu.edu.ph', #192.168.254.125
+user='rdedev_comscie',
+password='we@re0neComscie2025', 
+database='rdedev_department',
 port=3306,
 allow_local_infile=True
 

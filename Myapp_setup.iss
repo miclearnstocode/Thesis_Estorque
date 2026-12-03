@@ -1,37 +1,79 @@
+#ifndef AppBundle
+  #define AppBundle "thesis_copy\dist\Main"
+#endif
+#ifndef MariaDbRoot
+  #define MariaDbRoot "thesis_copy\vendor\mariadb"
+#endif
+#ifndef SetupOutput
+  #define SetupOutput "thesis_copy\dist\installer"
+#endif
+
 [Setup]
-AppName=ComputerStudies
-AppVersion=1.1.2
-DefaultDirName={pf}\ComputerStudies
-DefaultGroupName=ComputerStudies
-OutputDir=.
-OutputBaseFilename=ComputerStudiesInstaller
-Compression=lzma
+AppId=CapSU.ComputerStudies.ManagedLocal
+AppName=Computer Studies
+AppVersion=2.0.0
+AppPublisher=Capiz State University Computer Studies Department
+DefaultDirName={autopf}\CapSU\Computer Studies
+DefaultGroupName=Computer Studies
+OutputDir={#SetupOutput}
+OutputBaseFilename=ComputerStudiesSetup
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=admin
+WizardStyle=modern
+Compression=lzma2/fast
 SolidCompression=yes
-DisableDirPage=no
-LicenseFile="license_agreement.txt"
-InfoBeforeFile="info_before.txt"
 UninstallDisplayIcon={app}\Main.exe
-UninstallDisplayName=ComputerStudies
-SetupIconFile="Image\CSD.ico"
-WizardImageFile="Image\Capiz_State_University 2.bmp"
-VersionInfoVersion=1.2.2
-VersionInfoCompany=Computer Science Department
-VersionInfoDescription=ComputerStudies Application
+SetupIconFile=Image\CSD.ico
+CloseApplications=yes
 
 [Files]
-Source: "Image\CSD.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "thesis_copy\dist\Main\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#AppBundle}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "config.ini"
+Source: "{#MariaDbRoot}\bin\*"; DestDir: "{app}\mariadb\bin"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist; Excludes: "*.pdb,*.lib"
+Source: "{#MariaDbRoot}\share\*"; DestDir: "{app}\mariadb\share"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist; Excludes: "*.pdb,*.lib"
+Source: "{#MariaDbRoot}\lib\*"; DestDir: "{app}\mariadb\lib"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist; Excludes: "*.pdb,*.lib"
+Source: "{#MariaDbRoot}\COPYING"; DestDir: "{app}\mariadb"; Flags: ignoreversion
+Source: "{#MariaDbRoot}\CREDITS"; DestDir: "{app}\mariadb"; Flags: ignoreversion
+Source: "{#MariaDbRoot}\THIRDPARTY"; DestDir: "{app}\mariadb"; Flags: ignoreversion
+Source: "thesis_copy\MariaDB-NOTICE.txt"; DestDir: "{app}\mariadb"; Flags: ignoreversion
+
 [Tasks]
-Name: "desktopicon"; Description: "Create a &desktop icon"; GroupDescription: "Additional icons:"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Icons]
-Name: "{group}\ComputerStudies"; Filename: "{app}\Main.exe"; IconFilename: "{app}\CSD.ico"
-Name: "{commondesktop}\ComputerStudies"; Filename: "{app}\Main.exe"; IconFilename: "{app}\CSD.ico"; Tasks: desktopicon
+Name: "{group}\Computer Studies"; Filename: "{app}\Main.exe"; WorkingDir: "{app}"
+Name: "{commondesktop}\Computer Studies"; Filename: "{app}\Main.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Main.exe"; Description: "Launch ComputerStudies"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Main.exe"; Description: "Open Computer Studies"; Flags: nowait postinstall skipifsilent
 
-[Messages]
-WelcomeLabel1=Welcome to the ComputerStudies Setup Wizard
-WelcomeLabel2=This will install [name/ver] on your computer.%n%nIt is recommended that you close all other applications before continuing.
-FinishedLabel=Setup has finished installing [name/ver] on your computer.
+[Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    WizardForm.StatusLabel.Caption := 'Setting up the local database...';
+    if not Exec(ExpandConstant('{app}\Main.exe'), '--provision-local-database',
+      ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
+      RaiseException('Setup could not launch the database provisioning tool.');
+    if ResultCode <> 0 then
+      RaiseException('Local database setup did not complete. Run Setup again to retry.');
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    if not Exec(ExpandConstant('{app}\Main.exe'), '--remove-local-service',
+      ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
+      RaiseException('Uninstall could not launch the database service cleanup.');
+    if ResultCode <> 0 then
+      RaiseException('Uninstall could not stop and remove the database service.');
+  end;
+end;
+

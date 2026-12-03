@@ -1,44 +1,30 @@
-# -*- mode: python ; coding: utf-8 -*-
+# Windows one-folder build. Setup generates config.ini on the target PC.
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files
 
+project = Path(SPECPATH)
+shared = project.parent
+datas = [
+    (str(shared / "icons"), "icons"),
+    (str(shared / "Image" / "Capiz_State_University 2.png"), "Image"),
+    (str(shared / "Image" / "Header.jpg"), "Image"),
+    (str(shared / "Image" / "Foota.jpg"), "Image"),
+    (str(project / "frontend" / "public" / "pictures" / "department_logo.jpg"), "pictures"),
+]
+datas += collect_data_files("customtkinter")
 
 a = Analysis(
-    ['Main.py'],
-    pathex=[],
-    binaries=[],
-    datas=[('grade_screen.py', '.'), ('loginform.py', '.'), ('curriculum_screen.py', '.'), ('database.py', '.'), ('archive_screen.py', '.'), ('appraisal_screen.py', '.'), ('admin_screen.py', '.'), ('print_all.py', '.'), ('../icons', 'icons'), ('../Image', 'Image'), ('pictures', 'thesis_copy/pictures')],
-    hiddenimports=[],
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
-    excludes=[],
-    noarchive=False,
-    optimize=0,
+    [str(project / "Main.py")], pathex=[str(project)], binaries=[], datas=datas,
+    hiddenimports=["openpyxl", "mysql.connector.plugins.mysql_native_password"],
+    excludes=["torch", "torchvision", "tensorflow", "matplotlib", "IPython", "pytest", "sphinx", "PyQt5", "PyQt6", "PySide6", "numba"],
 )
+a.scripts.insert(0, (
+    "windowed_stdio", str(project / "frontend" / "components" / "windowed_stdio.py"), "PYSOURCE",
+))
 pyz = PYZ(a.pure)
-
 exe = EXE(
-    pyz,
-    a.scripts,
-    [],
-    exclude_binaries=True,
-    name='Main',
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=True,
-    console=False,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
+    pyz, a.scripts, [], exclude_binaries=True, name="Main", console=False,
+    icon=str(shared / "Image" / "CSD.ico"), upx=False,
 )
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    name='Main',
-)
+bundle = COLLECT(exe, a.binaries, a.datas, name="Main", upx=False)
+

@@ -1,185 +1,203 @@
 import threading
+import logging
+from concurrent.futures import Future
 from tkinter import simpledialog
-from loginform import LoginForm
+from frontend.pages.loginform import LoginForm
+from backend.services.auth_service import authenticate
 import customtkinter as ctk
 from CTkMessagebox import CTkMessagebox
 import tkinter as tk
 from tkinter import ttk, filedialog
 from tkinter import messagebox
-from database import DatabaseHandler
-from fuzzywuzzy import process 
+from backend.data.database import DatabaseHandler
+from rapidfuzz import process, utils
+from backend.services.student_monitoring import read_grade_sheet
 import pandas as pd
-import smtplib
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 from PIL import Image
-import time
 from datetime import datetime, timedelta
 import sys
 import gc
 import os
 
-SMTP_SERVER = 'smtp.gmail.com'
-SMTP_PORT = 587
-SMTP_EMAIL = 'michaelestorque123@gmail.com'
-SMTP_PASSWORD = 'ycxyqorukveyxiqs'
+GRADE_BG = "#EEF4F3"
+GRADE_PAPER = "#FFFFFF"
+GRADE_LINE = "#CDDFDA"
+GRADE_INK = "#173337"
+GRADE_MUTED = "#49666A"
+GRADE_NAVY = "#102F37"
+GRADE_TEAL = "#086858"
+TEMPLATE_PROMPT = "Download template"
+PREVIEW_LIMIT = 250
+
 
 class GradeScreen(ctk.CTkFrame):
     def __init__(self, master):
-        super().__init__(master)
+        super().__init__(master, fg_color=GRADE_BG, corner_radius=0)
         self.cache_data = {}
         self.cache_timestamps = {}
         self.cache_size_limit = 100 * 1024 * 1024
         self.cache_ttl = timedelta(minutes=30)
-        self.master = master
-
-        self.db_handler = DatabaseHandler()
+        self._db_handler = None
+        self.pending_jobs = {}
         self.data_frame = None
-
-        # Set up the background
-        try:
-            # Load the background image
-            bg_image = Image.open(LoginForm.resource_path("Image/Gradient.jpg"))
-            self.bg_image = ctk.CTkImage(light_image=bg_image,dark_image=bg_image,
-                size=(self.master.winfo_width(), self.master.winfo_height()))
-            
-            # Create background label
-            self.bg_label = ctk.CTkLabel(self, image=self.bg_image,text="")
-            self.bg_label.place(relx=0, rely=0, relwidth=1, relheight=1)
-            
-            # Bind resize event
-            self.bind('<Configure>', self._resize_background)
-            
-        except Exception as e:
-            print(f"Error loading background image: {e}")
-            self.configure(fg_color="#FFFFFF")
-    
         self.create_widgets()
+        self.refresh_templates()
 
-    def _resize_background(self, event=None):
-        """Update background image size when window is resized"""
-        if hasattr(self, 'bg_image'):
-            try:
-                new_width = self.winfo_width()
-                new_height = self.winfo_height()
-                self.bg_image.configure(size=(new_width, new_height))
-            except Exception as e:
-                print(f"Error resizing background: {e}")
+    @property
+    def db_handler(self):
+        if self._db_handler is None or not self._db_handler.conn.is_connected():
+            self._db_handler = DatabaseHandler()
+        return self._db_handler
+
+    @staticmethod
+    def label(parent, text, size=13, bold=False, color=GRADE_INK):
+        return ctk.CTkLabel(
+            parent, text=text, text_color=color, anchor="w",
+            font=("Segoe UI", size, "bold" if bold else "normal"),
+        )
+
+    @staticmethod
+    def action(parent, text, command, primary=False, **kwargs):
+        return ctk.CTkButton(
+            parent, text=text, command=command, height=34, corner_radius=10,
+            fg_color=GRADE_TEAL if primary else "#E4F1ED",
+            hover_color="#07564B" if primary else "#CCE4DD",
+            text_color=GRADE_PAPER if primary else GRADE_INK, font=("Segoe UI", 13, "bold"),
+            **kwargs,
+        )
+
+    @staticmethod
+    def menu_options():
+        return dict(
+            fg_color=GRADE_BG, button_color="#CBE3DD", button_hover_color="#BDD9D2",
+            text_color=GRADE_INK, text_color_disabled=GRADE_MUTED,
+            dropdown_fg_color=GRADE_PAPER, dropdown_text_color=GRADE_INK,
+            dropdown_hover_color="#E4F1ED", corner_radius=10, height=34,
+        )
 
     def create_widgets(self):
-        ctk.CTkLabel(self, text="   Grades  ", font=("Vivaldi", 30),fg_color="transparent", text_color="black").pack(pady=30)
+        header = ctk.CTkFrame(self, fg_color=GRADE_NAVY, corner_radius=18)
+        header.pack(fill="x", padx=17, pady=(12, 9))
+        self.label(header, "Grades", 26, True, GRADE_PAPER).pack(side="left", padx=18, pady=12)
+        self.action(header, "Main menu", self.master.show_main_menu, width=96).pack(side="right", padx=14)
 
-        # Button style configuration
-        button_style = {
-            "fg_color": "transparent",    
-            "hover_color": "#707070",     
-            "text_color": "black",        
-            "width": 120,                 
-            "height": 32,                 
-            "border_width": 1,            
-            "border_color": "black"}
+        tools = ctk.CTkFrame(self, fg_color="transparent")
+        tools.pack(fill="x", padx=17, pady=(0, 9))
+        for title, handler in (
+            ("Completion form", self.open_completion_form),
+            ("View and edit", self.open_view_edit_window),
+            ("Upload templates", self.upload_templates),
+        ):
+            self.action(tools, title, handler, width=116).pack(side="left", padx=(0, 7))
+        self.template_var = tk.StringVar(master=self, value=TEMPLATE_PROMPT)
+        self.template_dropdown = ctk.CTkOptionMenu(
+            tools, variable=self.template_var, values=[], command=self.download_template,
+            state="disabled", width=180, dynamic_resizing=False, **self.menu_options(),
+        )
+        self.template_dropdown.pack(side="left")
 
-        # Create a frame to hold the year and semester selectors
-        selection_frame = ctk.CTkFrame(self)
-        selection_frame.pack(pady=15)
+        filters = ctk.CTkFrame(self, fg_color=GRADE_PAPER, corner_radius=18, border_width=1, border_color=GRADE_LINE)
+        filters.pack(fill="x", padx=17, pady=(0, 9))
+        row = ctk.CTkFrame(filters, fg_color="transparent")
+        row.pack(fill="x", padx=13, pady=11)
+        row.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="grade_filters")
+        self.school_year_var = tk.StringVar(master=self, value="Select")
+        self.year_var = tk.StringVar(master=self, value="Select")
+        self.semester_var = tk.StringVar(master=self, value="Select")
+        self.import_var = tk.StringVar(master=self, value="Select")
+        for column, (title, variable, values, command) in enumerate((
+            ("School year", self.school_year_var, [f"{year}-{year + 1}" for year in range(2020, 2100)], None),
+            ("Year level", self.year_var, ["1st Year", "2nd Year", "3rd Year", "4th Year"], None),
+            ("Semester", self.semester_var, ["1st Semester", "2nd Semester"], None),
+            ("Import grades", self.import_var, ["Regular", "Irregular"], self.choose_import),
+        )):
+            self.label(row, title, bold=True).grid(row=0, column=column, sticky="w")
+            ctk.CTkOptionMenu(
+                row, variable=variable, values=values, command=command,
+                width=112, dynamic_resizing=False, **self.menu_options(),
+            ).grid(row=1, column=column, sticky="ew", padx=(0, 8))
+        self.save_button = self.action(row, "Save grades", self.on_save_button_click, primary=True, state="disabled", width=92)
+        self.save_button.grid(row=1, column=4)
 
-        school_years = []
-        for year in range(2020, 2100):
-            school_years.append(f"{year}-{year+1}")
+        panel = ctk.CTkFrame(self, fg_color=GRADE_PAPER, corner_radius=18, border_width=1, border_color=GRADE_LINE)
+        panel.pack(fill="both", expand=True, padx=17, pady=(0, 12))
+        self.preview_panel = ctk.CTkFrame(panel, fg_color="transparent")
+        self.preview_panel.pack(fill="both", expand=True, padx=14, pady=12)
+        self.status_label = self.label(self.preview_panel, "", color=GRADE_MUTED)
+        self.status_label.pack(fill="x")
+        self.empty_preview = ctk.CTkFrame(self.preview_panel, fg_color="transparent")
+        self.empty_preview.pack(expand=True)
+        self.label(self.empty_preview, "Import a grading sheet", 21, True).pack()
+        self.label(
+            self.empty_preview, "Select a school year, year level, and semester to preview Excel or CSV.",
+            color=GRADE_MUTED,
+        ).pack(pady=(4, 0))
+        style = ttk.Style(self)
+        style.configure("Grades.Treeview", background=GRADE_PAPER, fieldbackground=GRADE_PAPER,
+                        foreground=GRADE_INK, rowheight=29, font=("Segoe UI", 10))
+        style.configure("Grades.Treeview.Heading", foreground=GRADE_INK, font=("Segoe UI", 10, "bold"))
 
-        # Add School Year dropdown
-        self.school_year_var = ctk.StringVar()
-        self.school_year_var.set("Select")  # Empty default value
-        ctk.CTkLabel(selection_frame, text="School Year:", font=("Helvetica", 15)).pack(side=tk.LEFT, padx=5)
-        school_year_option = ctk.CTkOptionMenu(selection_frame, variable=self.school_year_var, values=school_years, fg_color="white", button_color="white", button_hover_color="#707070", text_color="black",  dropdown_fg_color="white",  dropdown_text_color="black", dropdown_hover_color="#707070")
-        school_year_option.pack(side=tk.LEFT, padx=5)
+    def cancel_job(self, key):
+        callback = self.pending_jobs.pop(key, None)
+        if callback is not None:
+            self.after_cancel(callback)
 
-        year_var = ctk.StringVar()
-        year_var.set("Select")  
-        ctk.CTkLabel(selection_frame, text="Year Level:", font=("Helvetica", 15)).pack(side=tk.LEFT, padx=5)
-        year_option = ctk.CTkOptionMenu(selection_frame, variable=year_var, values=["1st Year", "2nd Year", "3rd Year", "4th Year"], fg_color="white", button_color="white", button_hover_color="#707070", text_color="black", dropdown_fg_color="white", dropdown_text_color="black", dropdown_hover_color="#707070")
-        year_option.pack(side=tk.LEFT, padx=5)
+    def load_in_background(self, key, work, on_success, on_error):
+        self.cancel_job(key)
+        result = Future()
 
-        # Dropdown for selecting the semester with transparent style
-        semester_var = ctk.StringVar()
-        semester_var.set("Select")  
-        ctk.CTkLabel(selection_frame, text="Semester:", font=("Helvetica", 15)).pack(side=tk.LEFT, padx=5)
-        semester_option = ctk.CTkOptionMenu(selection_frame, variable=semester_var, values=["1st Semester", "2nd Semester"], fg_color="white", button_color="white", button_hover_color="#707070", text_color="black", dropdown_fg_color="white", dropdown_text_color="black", dropdown_hover_color="#707070")
-        semester_option.pack(side=tk.LEFT, padx=5)
+        def run():
+            try:
+                result.set_result(work())
+            except Exception as error:
+                result.set_exception(error)
 
-        import_icon = Image.open(LoginForm.resource_path("icons/import.png"))
-        self.import_icon = ctk.CTkImage(light_image=import_icon, dark_image=import_icon, size=(30, 30))
+        def poll():
+            if not result.done():
+                self.pending_jobs[key] = self.after(35, poll)
+                return
+            self.pending_jobs.pop(key, None)
+            try:
+                data = result.result()
+            except Exception as error:
+                on_error(error)
+            else:
+                on_success(data)
 
-        # Add label for the import dropdown
-        ctk.CTkLabel(selection_frame, text="Import:", font=("Helvetica", 15)).pack(side=tk.LEFT, padx=5)
+        threading.Thread(target=run, daemon=True).start()
+        self.pending_jobs[key] = self.after(35, poll)
 
-        # Create the import dropdown
-        self.import_var = ctk.StringVar(value="Select")
-        import_dropdown = ctk.CTkOptionMenu(selection_frame, variable=self.import_var, values=["Regular", "Irregular"], fg_color="white", button_color="white", button_hover_color="#707070", text_color="black", dropdown_fg_color="white", dropdown_text_color="black", dropdown_hover_color="#707070",
-            command=lambda choice: self.open_file_dialog(year_var.get(), semester_var.get(), choice))
-        import_dropdown.pack(side=tk.LEFT, padx=5)
+    @staticmethod
+    def database_read(method, *args):
+        database = DatabaseHandler()
+        try:
+            return getattr(database, method)(*args)
+        finally:
+            database.close_db_connection()
 
-        save_icon = Image.open(LoginForm.resource_path("icons/save.png"))
-        self.save_icon =ctk.CTkImage(light_image=save_icon, dark_image=save_icon, size=(30, 30))
-        self.save_button = ctk.CTkButton(selection_frame, text="Save Grade", image=self.save_icon,state="disabled", command=self.on_save_button_click, **button_style)
-        self.save_button.pack(side=tk.LEFT, padx=5)
-        
-        # Create buttons frame with template download
-        self.back_frame = ctk.CTkFrame(self)
-        self.back_frame.place(x=11, y=70)
+    @staticmethod
+    def template_names():
+        with DatabaseHandler().conn as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT DISTINCT file_name FROM templates ORDER BY file_name")
+            return [row[0] for row in cursor.fetchall()]
 
-        # Template download dropdown style
-        template_style = {
-            "fg_color": "white",
-            "button_color": "#F0F0F0",
-            "button_hover_color": "#E0E0E0",
-            "text_color": "black",
-            "dropdown_fg_color": "white",
-            "dropdown_text_color": "black",
-            "dropdown_hover_color": "#E0E0E0",
-            "width": 200,
-            "corner_radius": 6}
+    def refresh_templates(self):
+        def display(names):
+            self.template_dropdown.configure(values=names, state="normal" if names else "disabled")
+            self.template_var.set(TEMPLATE_PROMPT if names else "No grading sheets")
 
-        self.db_handler.cursor.execute("SELECT file_name FROM templates")
-        templates = [row[0] for row in self.db_handler.cursor.fetchall()]
+        def failed(error):
+            logging.warning("Could not load grading templates: %s", error)
+            self.template_var.set("Templates unavailable")
 
-        # Add template download dropdown
-        self.template_var = ctk.StringVar(value="Download Grading Sheet")
-        template_dropdown = ctk.CTkOptionMenu(self.back_frame, variable=self.template_var, values=templates, command=self.download_template,**template_style)
-        template_dropdown.pack(side=tk.RIGHT, padx=5)
-        # Add upload template button
-        upload_icon= Image.open(LoginForm.resource_path("icons/upload.png"))
-        self.upload_icon= ctk.CTkImage(light_image=upload_icon, dark_image=upload_icon, size=(30, 30))
-        upload_button = ctk.CTkButton(self.back_frame, image=self.upload_icon, text="Upload Templates", command=self.upload_templates,**button_style)
-        upload_button.pack(side=tk.RIGHT, padx=5)
+        self.load_in_background("templates", self.template_names, display, failed)
 
-        edit_icon = Image.open(LoginForm.resource_path("icons/edit.png"))
-        self.edit_icon = ctk.CTkImage(light_image=edit_icon, dark_image=edit_icon, size=(30, 30))
-        view_edit_button = ctk.CTkButton(self.back_frame, text="View and Edit", image=self.edit_icon, command=self.open_view_edit_window,**button_style)
-        view_edit_button.pack(side=tk.RIGHT, padx=5)
-
-        form_icon = Image.open(LoginForm.resource_path("icons/form.png"))
-        self.form_icon = ctk.CTkImage(light_image=form_icon, dark_image=form_icon, size=(30, 30))
-        completion_button = ctk.CTkButton(self.back_frame, text="Completion Form", image=self.form_icon, command=self.open_completion_form, **button_style)
-        completion_button.pack(side=tk.RIGHT, padx=5)
-
-        # Rest of your widgets remain the same
-        self.status_label = ctk.CTkLabel(self, text="")
-        self.status_label.pack(pady=5)
-
-        self.progress_bar = ttk.Progressbar(self, orient="horizontal", length=200, mode="indeterminate", maximum=100)
-        self.progress_bar.pack(pady=5)
-        for i in range(101):
-            self.progress_bar['value'] = i
-            self.update_idletasks()
-            time.sleep(0.07)
-        self.progress_bar.stop()
-        self.progress_bar.pack_forget()
-        back_button_style = {**button_style}
-        
-        back_icon = Image.open(LoginForm.resource_path("icons/back.png"))
-        self.back_icon = ctk.CTkImage(light_image=back_icon, dark_image=back_icon, size=(20, 20))
-        ctk.CTkButton(self.back_frame, text="Back", image=self.back_icon,command=self.master.show_main_menu, **back_button_style).pack(side=tk.LEFT)
+    def choose_import(self, choice):
+        self.import_var.set(getattr(self, "loaded_import_type", "Select"))
+        if "Select" in (self.school_year_var.get(), self.year_var.get(), self.semester_var.get()):
+            self.status_label.configure(text="Select a school year, year level, and semester before importing.")
+            return
+        self.open_file_dialog(self.year_var.get(), self.semester_var.get(), choice)
 
     def open_completion_form(self):
         # Create a new top-level window for the completion form
@@ -215,7 +233,7 @@ class GradeScreen(ctk.CTkFrame):
                     self.db_handler.cursor.execute("""
                         SELECT course_no, grades 
                         FROM appraised_curriculum 
-                        WHERE id_no = %s AND (grades IS NULL OR grades = '' OR grades = 'INC')
+                        WHERE id_no = %s AND (grades IS NULL OR grades = 0)
                     """, (id_no,))
                     
                     available_courses = self.db_handler.cursor.fetchall()
@@ -341,7 +359,7 @@ class GradeScreen(ctk.CTkFrame):
                         SELECT DISTINCT course_no 
                         FROM appraised_curriculum 
                         WHERE id_no = %s 
-                        AND (grades IS NULL OR grades = '' OR grades = 'INC')
+                        AND (grades IS NULL OR grades = 0)
                     """, (id_no,))
                     available_courses = [row[0] for row in self.db_handler.cursor.fetchall()]
                 else:
@@ -353,7 +371,7 @@ class GradeScreen(ctk.CTkFrame):
                     available_courses = [row[0] for row in self.db_handler.cursor.fetchall()]
 
                 # Use fuzzy matching to find similar courses
-                matches = process.extract(current_input, available_courses, limit=5)
+                matches = process.extract(current_input, available_courses, processor=utils.default_process, limit=5)
                 suggestions = [match[0] for match in matches if match[1] > 60]
 
                 if suggestions:
@@ -534,7 +552,7 @@ class GradeScreen(ctk.CTkFrame):
                 self.db_handler.cursor.execute("""
                     SELECT grades FROM appraised_curriculum 
                     WHERE id_no = %s AND course_no = %s
-                    AND (grades IS NULL OR grades = '' OR grades = 'INC')
+                    AND (grades IS NULL OR grades = 0)
                 """, (id_no, course_no))
                 
                 if not self.db_handler.cursor.fetchone():
@@ -587,15 +605,19 @@ class GradeScreen(ctk.CTkFrame):
                     try:
                         # Check if the course exists in appraised_curriculum for this student
                         self.db_handler.cursor.execute("""
-                            SELECT id_no, course_no, grades FROM appraised_curriculum 
-                            WHERE id_no = %s AND course_no = %s AND (grades IS NULL OR grades = '' OR grades = 'INC')
+                            SELECT id_no, course_no, grades, year_level, school_year FROM appraised_curriculum 
+                            WHERE id_no = %s AND course_no = %s AND (grades IS NULL OR grades = 0)
+                            ORDER BY appraised_at DESC, appraised_id DESC LIMIT 1
                         """, (id_no, course_no))
                         
                         incomplete_course = self.db_handler.cursor.fetchone()
                         
                         if incomplete_course:
                             # Add to appraised updates if course exists and has no grade
-                            appraised_updates.append({'id_no': id_no, 'course_no': course_no, 'grade': grade})
+                            appraised_updates.append({
+                                'id_no': id_no, 'course_no': course_no, 'grade': grade,
+                                'year_level': incomplete_course[3], 'school_year': incomplete_course[4],
+                            })
                         else:
                             # Check if course exists with a grade
                             self.db_handler.cursor.execute("""
@@ -649,7 +671,7 @@ class GradeScreen(ctk.CTkFrame):
 
                 # Update existing incomplete grades in appraised_curriculum
                 if appraised_updates:
-                    appraised_df = pd.DataFrame(appraised_updates,columns=["id_no", "course_no", "grade"])
+                    appraised_df = pd.DataFrame(appraised_updates)
                     self.db_handler.update_appraised_grades(appraised_df)
 
                 # Clear the grade tree after successful save
@@ -678,7 +700,7 @@ class GradeScreen(ctk.CTkFrame):
 
     def open_file_dialog(self, year, semester, choice):
         # Open a file dialog to select a CSV file
-        file_path = filedialog.askopenfilename(filetypes=[("CSV files", "*.csv")])
+        file_path = filedialog.askopenfilename(parent=self, filetypes=[("Grade sheets", "*.xlsx *.xlsm *.csv"), ("Excel", "*.xlsx *.xlsm"), ("CSV", "*.csv")])
         if file_path:
             if choice == "Regular":
                 self.import_grading_sheet(file_path, year, semester)
@@ -686,71 +708,38 @@ class GradeScreen(ctk.CTkFrame):
                 self.import_irregular_grading_sheet(file_path, year, semester)
 
     def import_grading_sheet(self, file_path, year, semester):
-        if not self.school_year_var.get():
-            CTkMessagebox(title="Error", message="Please select a School Year")
-            return False
-        
-        cache_key = f"grading_sheet_{year}_{semester}"
-        
-        try:
-            # Check cache size before loading new data
-            if self.get_cache_size() > self.cache_size_limit * 0.9:  # 90% of limit
-                self.manage_cache_memory()
+        self.preview_file(file_path, year, semester, "Regular")
 
-            grading_data = self.get_cached_data(cache_key, pd.read_csv, file_path)
-
-            if not grading_data.empty:
-                self.grading_data = grading_data
-                self.year = year
-                self.semester = semester
-                self.school_year = self.school_year_var.get()  # Store school year
-                self.display_grading_data(grading_data)
-                self.save_button.configure(state="normal")
-
-                threading.Thread(target=self.process_students, args=(grading_data, year, semester, self.school_year), daemon=True).start()
-                
-                return True
-            
-            return False
-
-        except MemoryError:
-            # Handle out of memory situation
-            self.clear_cache()
-            CTkMessagebox(title="Memory Error", message="Not enough memory. Cache has been cleared. Please try again.").pack()
-            return False
-        except Exception as e:
-            CTkMessagebox(title="Error", message=f"Error loading file: {e}").pack()
-            return False
-        
     def import_irregular_grading_sheet(self, file_path, year, semester):
-        if not self.school_year_var.get():
-            CTkMessagebox(title="Error", message="Please select a School Year")
-            return False 
+        self.preview_file(file_path, year, semester, "Irregular")
 
-        try:
-            grading_data = pd.read_csv(file_path)
+    def preview_file(self, file_path, year, semester, import_type):
+        school_year = self.school_year_var.get()
+        self.save_button.configure(state="disabled")
+        self.status_label.configure(text="Reading grading sheet…")
 
-            if not grading_data.empty:
-                self.grading_data = grading_data
-                self.year = year
-                self.semester = semester
-                self.school_year = self.school_year_var.get()  # Store school year
-                self.display_grading_data(grading_data)
+        def load_csv():
+            grades = read_grade_sheet(file_path)
+            required = {"ID_NO", "LAST_NAME", "FIRST_NAME"} if import_type == "Regular" else {"ID_NO"}
+            if missing := sorted(required - set(grades.columns)):
+                raise ValueError("Missing columns: " + ", ".join(missing))
+            if grades.empty:
+                raise ValueError("The grading sheet does not contain any student rows.")
+            return grades
+
+        def display(grades):
+            self.year, self.semester, self.school_year = year, semester, school_year
+            self.display_grading_data(grades)
+            self.loaded_import_type = import_type
+            self.import_var.set(import_type)
+            self.save_button.configure(state="normal")
+
+        def failed(error):
+            self.status_label.configure(text=f"Could not read the grading sheet: {error}")
+            if hasattr(self, "grading_data"):
                 self.save_button.configure(state="normal")
 
-                return True
-
-            return False
-
-        except MemoryError:
-            # Handle out of memory situation
-            self.clear_cache()
-            CTkMessagebox(title="Memory Error", message="Not enough memory. Cache has been cleared. Please try again.").pack()
-            return False
-        except Exception as e:
-            CTkMessagebox(title="Error", message=f"Error loading file: {e}").pack()
-            return False
-        
+        self.load_in_background("import", load_csv, display, failed)
 
     def get_cache_size(self):
         """Calculate current cache size in bytes"""
@@ -823,101 +812,17 @@ class GradeScreen(ctk.CTkFrame):
         cache_key = f"course_info_{course_id}"
         return self.get_cached_data(cache_key, self.db_handler.get_course_info, course_id)
 
-    def process_students(self, grading_data, year, semester, school_year):
-        cache_key = f"processed_students_{year}_{semester}"
-        processed_results = []
-        
-        if cache_key in self.cache_data:
-            return self.cache_data[cache_key]
-        
+    @staticmethod
+    def process_students(grading_data):
         try:
-            self.status_label.configure(text="Saving Grades and Updating Student Status...")
-            self.progress_bar.pack()
-            self.progress_bar.start()
-
-            # Save grading data with school year
-            success = self.db_handler.save_grading_data(grading_data=grading_data, year=year, semester=semester, school_year=school_year)
-
-            if not success:
-                CTkMessagebox(title="Error", message="Failed to save grades to database")
-                return []
-
-            # Get and cache student information
-            student_info = self.get_cached_data("all_student_info", self.db_handler.get_student_info)
-
-            total_students = len(grading_data)
-            processed_students = 0
-
-            # Define student info columns
-            student_info_columns = ['ID_NO', 'LAST_NAME', 'FIRST_NAME', 'MIDDLE_NAME']
-            
-            # Get course columns (everything except student info)
-            course_columns = [col for col in grading_data.columns if col not in student_info_columns]
-
-            for index, row in grading_data.iterrows():
-                student_id = row['ID_NO']
-                last_name = row['LAST_NAME']
-                first_name = row['FIRST_NAME']
-                middle_name = row.get('MIDDLE_NAME', '')
-
-                # Check and update student year level
-                try:
-                    new_yr = self.db_handler.update_student_yr(student_id)
-                    if new_yr:
-                        print(f"Student {student_id} ({last_name}, {first_name}) promoted to Year {new_yr}")
-                except Exception as e:
-                    print(f"Error updating year level for student {student_id}: {e}")
-
-                incomplete_courses = []
-
-                # Check each course grade
-                for course_code in course_columns:
-                    grade = str(row[course_code]).strip().upper() if pd.notna(row[course_code]) else ''
-                    
-                    # Check if grade is incomplete or missing
-                    if pd.isna(row[course_code]) or grade == '' or grade == 'INC':
-                        incomplete_courses.append({'course_code': course_code,'grade': grade})
-
-                if incomplete_courses:
-                    student_data = student_info[student_info['ID_NO'] == student_id]
-                    if not student_data.empty:
-                        student_email = student_data['EMAIL_ADDRESS'].values[0]
-                        if student_email:
-                            # Extract just the course codes for the email
-                            course_list = [course['course_code'] for course in incomplete_courses]
-                            
-                            self.send_email(student_email=student_email,
-                                last_name=last_name,
-                                first_name=first_name,
-                                middle_name=middle_name,
-                                student_id=student_id,
-                                missing_courses=course_list,
-                                notification_type="Not Complete")
-
-                processed_students += 1
-                self.update_status(f"Processed {processed_students}/{total_students} students")
-                
-                # Cache individual student results with year update info
-                processed_results.append({
-                    'student_id': student_id,
-                    'last_name': last_name,
-                    'first_name': first_name,
-                    'middle_name': middle_name,
-                    'incomplete_courses': incomplete_courses,
-                    'year_updated': new_yr if 'new_yr' in locals() else None
-                })
-
-            self.cache_data[cache_key] = processed_results
-            self.update_status("All students processed and year levels updated!", final=True)
-
-        except Exception as e:
-            print(f"Error in process_students: {e}")
-            messagebox.showerror("Error", f"An error occurred while processing students: {e}")
-        finally:
-            self.progress_bar.stop()
-            self.progress_bar.pack_forget()
-
-        return processed_results
+            database = DatabaseHandler()
+            try:
+                for student_id in grading_data["ID_NO"].drop_duplicates():
+                    database.update_student_yr(student_id)
+            finally:
+                database.close_db_connection()
+        except Exception:
+            logging.exception("Post-save student processing failed")
 
     def clear_cache(self):
         """Clear cache and force garbage collection"""
@@ -943,54 +848,6 @@ class GradeScreen(ctk.CTkFrame):
                 self.year,
                 self.semester
             )
-
-    def send_email(self, student_email, last_name, first_name, middle_name, student_id, missing_courses, notification_type):
-        try:
-            # Format name for display only when needed
-            display_name = f"{last_name} {first_name}"
-            if middle_name:
-                display_name += f" {middle_name}"
-
-            subject = f"Notification: Incomplete Grades for {display_name} (ID: {student_id})"
-            body = f"Dear {display_name},\n\nThis is regarding your grades for the following courses:\n\n"
-
-            if notification_type == "Not Complete":
-                body += "You have incomplete grades for the following courses:\n\n"
-            elif notification_type == "Failed":
-                body += "You have failed grades for the following courses:\n\n"
-            
-            for course in missing_courses:
-                body += f"- {course}\n"
-
-            body += "\nPlease contact your professor/instructor to complete the requirements.\n\nRegards,\nComputer Studies Department"
-
-            msg = MIMEMultipart()
-            msg['From'] = SMTP_EMAIL
-            msg['To'] = student_email
-            msg['Subject'] = subject
-            msg.attach(MIMEText(body, 'plain'))
-
-            server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT)
-            server.set_debuglevel(1)
-            server.starttls()
-            server.login(SMTP_EMAIL, SMTP_PASSWORD)
-            text = msg.as_string()
-            server.sendmail(SMTP_EMAIL, student_email, text)
-            server.quit()
-
-            # Use display_name only for messages
-            messagebox.showinfo("Email Sent", f"Email has been successfully sent to {display_name} (ID: {student_id}).")
-            return True
-        except Exception as e:
-            messagebox.showerror("Error", f"Failed to send email to {student_email}. Error: {e}")
-            return False
-
-    def update_status(self, message, final=False):
-        self.status_label.configure(text=message)
-        if final:
-            self.progress_bar.stop()
-            self.progress_bar.pack_forget()
-        self.master.update_idletasks()
 
     def show_duplicate_grades_window(self, duplicates, grading_data):
         """Show duplicates in a list view window and handle user choice"""
@@ -1047,18 +904,10 @@ class GradeScreen(ctk.CTkFrame):
             duplicate_window.destroy()
 
         def on_update():
-            """Handle update action with password validation"""
-            # Show password dialog with ttk.messagebox
-            password = simpledialog.askstring("Admin Authentication",  "Enter admin password:", show="*")
-            
-            if password:
-                if password == "BSCS@2024!":  # Replace with your actual admin password
-                    result["action"] = "Update"
-                    result["data"] = grading_data
-                    duplicate_window.destroy()
-                else:
-                    CTkMessagebox(title="Error", message="Invalid password. Update cancelled.")
-                    return
+            if self.verify_admin(duplicate_window):
+                result["action"] = "Update"
+                result["data"] = grading_data
+                duplicate_window.destroy()
 
         def on_cancel():
             result["action"] = "Cancel"
@@ -1089,36 +938,19 @@ class GradeScreen(ctk.CTkFrame):
     def check_existing_grades(self, grading_data, year, semester, school_year):
         """Helper function to check for existing grades before saving."""
         try:
+            existing = self.db_handler.existing_grade_pairs(
+                f"{year[0]}.{semester[0]}", school_year, irregular=self.import_var.get() == "Irregular",
+            )
+            courses = [column for column in grading_data.columns if column not in (
+                "ID_NO", "LAST_NAME", "FIRST_NAME", "MIDDLE_NAME",
+            )]
             duplicates = []
-            student_courses = []
-            
-            # For regular format
-            if 'ID_NO' in grading_data.columns:
-                for _, row in grading_data.iterrows():
-                    student_id = str(row['ID_NO']).strip()
-                    course_columns = [col for col in grading_data.columns 
-                                    if col not in ['ID_NO', 'LAST_NAME', 'FIRST_NAME', 'MIDDLE_NAME']]
-                    
-                    for course in course_columns:
-                        if pd.notna(row[course]):
-                            student_courses.append((student_id, course))
-            
-            # For irregular format
-            elif 'id_no' in grading_data.columns and 'course_no' in grading_data.columns:
-                for _, row in grading_data.iterrows():
-                    if pd.notna(row['grades']):
-                        student_courses.append((str(row['id_no']).strip(), row['course_no']))
-
-            # Check each student-course combination for existing grades
-            for student_id, course_no in student_courses:
-                exists = self.db_handler.check_existing_grade(
-                    student_id=student_id,
-                    course_no=course_no,
-                    year=year,
-                    semester=semester,
-                    school_year=school_year)
-                if exists:
-                    duplicates.append((student_id, course_no))
+            for row in grading_data.to_dict("records"):
+                student = row["ID_NO"]
+                duplicates.extend(
+                    (student, course) for course in courses
+                    if row[course] and (student.casefold(), course.casefold()) in existing
+                )
 
             if duplicates:
                 action, processed_data = self.show_duplicate_grades_window(duplicates, grading_data)
@@ -1157,7 +989,7 @@ class GradeScreen(ctk.CTkFrame):
     def on_save_button_click(self):
         """Handle saving grades with duplicate checking"""
         try:
-            school_year = self.school_year_var.get()
+            school_year = getattr(self, "school_year", None)
             if not school_year or school_year == "Select":
                 CTkMessagebox(title="Error", message="Please select a School Year")
                 return
@@ -1193,11 +1025,13 @@ class GradeScreen(ctk.CTkFrame):
                     semester=self.semester,
                     school_year=school_year)
             else:  #thi is for Irregular
-                grade_data = processed_data.copy()
-                grade_data['school_year'] = self.school_year_var.get().strip()
+                grade_data = processed_data.rename(columns={
+                    name: name.lower() for name in ("ID_NO", "LAST_NAME", "FIRST_NAME", "MIDDLE_NAME")
+                }).copy()
+                grade_data['school_year'] = school_year
                 
                 exclude_columns = ['id_no', 'last_name', 'first_name', 'middle_name']
-                course_columns = [col for col in grade_data.columns if col not in exclude_columns]
+                course_columns = [col for col in grade_data.columns if col not in {*exclude_columns, 'school_year'}]
                 
                 melted_data = grade_data.melt(
                     id_vars=['id_no', 'school_year'],
@@ -1205,14 +1039,17 @@ class GradeScreen(ctk.CTkFrame):
                     var_name='course_no',
                     value_name='grades')
                 
-                melted_data['grades'] = melted_data['grades'].apply(
-                    lambda x: 'INC' if x == '' or pd.isna(x) else x)
+                melted_data = melted_data[melted_data['grades'].notna() & melted_data['grades'].ne('')]
                 
                 success = self.db_handler.save_irregular_grading_data(
                     melted_data,
                     year=self.year,
                     semester=self.semester)
 
+            if success and import_choice == "Regular":
+                threading.Thread(target=self.process_students, args=(processed_data,), daemon=True).start()
+            if success:
+                self.save_button.configure(state="disabled")
             message = "Grades have been successfully saved to the database." if success else "Failed to save to the database"
             CTkMessagebox(title="Success" if success else "Error", message=message)
 
@@ -1225,7 +1062,7 @@ class GradeScreen(ctk.CTkFrame):
             self.data_frame.destroy()
 
         # Make a copy and clean the data
-        clean_data = grading_data.copy()
+        clean_data = grading_data.head(PREVIEW_LIMIT).copy()
         
         # Clean up column names by removing any leading/trailing spaces
         clean_data.columns = clean_data.columns.str.strip()
@@ -1241,23 +1078,23 @@ class GradeScreen(ctk.CTkFrame):
                 lambda x: str(x).strip().upper() if pd.notna(x) else ''
             )
         
-        self.data_frame = tk.Frame(self, bg="#008080")
-        self.data_frame.pack(expand=True, fill='both', padx=10, pady=10)
+        self.empty_preview.pack_forget()
+        self.data_frame = ctk.CTkFrame(self.preview_panel, fg_color=GRADE_PAPER)
+        self.data_frame.pack(expand=True, fill="both", pady=(7, 0))
+        self.status_label.configure(
+            text=f"{self.school_year} · {self.year} · {self.semester}    |    "
+                 f"Showing {len(clean_data):,} of {len(grading_data):,} student rows"
+        )
 
         # Get columns directly from the cleaned DataFrame
         columns = list(clean_data.columns)
-
-        # Configure Treeview style for row height
-        style = ttk.Style()
-        style.configure("Treeview", rowheight=35, font=("Helvetica", 12)) 
-        style.configure("Treeview.Heading", font=("Helvetica", 12))
 
         # Create frame for Treeview and scrollbars
         tree_frame = ctk.CTkFrame(self.data_frame)
         tree_frame.pack(expand=True, fill='both')
 
         # Create Treeview
-        tree = ttk.Treeview(tree_frame, columns=columns, show='headings')
+        tree = ttk.Treeview(tree_frame, columns=columns, show='headings', style='Grades.Treeview')
 
         # Create vertical scrollbar
         vsb = ctk.CTkScrollbar(tree_frame, orientation="vertical", command=tree.yview)
@@ -1279,204 +1116,144 @@ class GradeScreen(ctk.CTkFrame):
         tree.tag_configure('oddrow', background='lightgrey')
         tree.tag_configure('evenrow', background='white')
     
-        for index, (_, row) in enumerate(clean_data.iterrows()):
+        for index, row in enumerate(clean_data.itertuples(index=False, name=None)):
             tag = 'oddrow' if index % 2 == 0 else 'evenrow'
             tree.insert("", "end", values=list(row), tags=(tag,))
 
-        self.grading_data = clean_data  # Store the cleaned DataFrame
+        self.grading_data = grading_data
         
     def destroy(self):
-        """Override destroy method to handle cleanup"""
-        try:
-            # Clean up all possible windows
-            windows_to_cleanup = ['view_edit_window', 'completion_window']
-            
-            for window_name in windows_to_cleanup:
-                if hasattr(self, window_name) and getattr(self, window_name) is not None:
-                    window = getattr(self, window_name)
-                    try:
-                        # Destroy all children first
-                        for widget in window.winfo_children():
-                            try:
-                                # Clear any variables
-                                if hasattr(widget, '_variable'):
-                                    widget._variable = None
-                                # Destroy the widget
-                                if widget.winfo_exists():
-                                    widget.destroy()
-                            except:
-                                pass
-                        
-                        # Destroy the window if it still exists
-                        if window.winfo_exists():
-                            window.destroy()
-                    except:
-                        pass
-                    finally:
-                        # Clear the reference
-                        setattr(self, window_name, None)
-            
-            # Clean up variables
-            vars_to_cleanup = ['year_semester_var', 'school_year_var', 'sex_var']
-            
-            for var_name in vars_to_cleanup:
-                if hasattr(self, var_name):
-                    delattr(self, var_name)
-            
-            # Clear cached data
-            if hasattr(self, 'cache_data'):
-                self.cache_data.clear()
-            if hasattr(self, 'cache_timestamps'):
-                self.cache_timestamps.clear()
-            
-            # Clean up main window widgets
-            try:
-                for widget in self.winfo_children():
-                    if widget.winfo_exists():
-                        if hasattr(widget, '_variable'):
-                            widget._variable = None
-                        widget.destroy()
-            except:
-                pass
-            
-            # Finally destroy self
-            if self.winfo_exists():
-                super().destroy()
-            
-        except Exception as e:
-            print(f"Error during cleanup: {e}")
-            try:
-                if self.winfo_exists():
-                    super().destroy()
-            except:
-                pass
+        for key in tuple(self.pending_jobs):
+            self.cancel_job(key)
+        if self._db_handler is not None:
+            self._db_handler.close_db_connection()
+        super().destroy()
 
     def cleanup_view_edit_window(self):
-        """Clean up resources when view/edit window is closed"""
+        self.cancel_job("school_years")
+        self.cancel_job("grade_report")
+        self.view_edit_window.destroy()
+
+    @staticmethod
+    def verify_admin(parent):
+        email = simpledialog.askstring("Administrator required", "Administrator email:", parent=parent)
+        if not email:
+            return False
+        password = simpledialog.askstring("Administrator required", "Administrator password:", show="*", parent=parent)
+        if not password:
+            return False
         try:
-            windows_to_cleanup = ['view_edit_window', 'completion_window']
-            
-            for window_name in windows_to_cleanup:
-                if hasattr(self, window_name) and getattr(self, window_name) is not None:
-                    window = getattr(self, window_name)
-                    try:
-                        if window.winfo_exists():
-                            window.destroy()
-                    except:
-                        pass
-                    finally:
-                        setattr(self, window_name, None)
-                    
-        except Exception as e:
-            print(f"Error during window cleanup: {e}")
+            role = authenticate(email.strip(), password)
+        except Exception:
+            messagebox.showerror("Grades", "Could not verify the administrator account.", parent=parent)
+            return False
+        if role != "admin":
+            messagebox.showerror("Grades", "Enter a valid administrator account.", parent=parent)
+            return False
+        return True
 
     def open_view_edit_window(self):
-        password = simpledialog.askstring("Password Required For Admin Only", "Enter password:", show="*")
-        if password != "BSCS@2024!":
-            messagebox.showerror("Invalid Password", "Password is incorrect.")
-            return  # Stop the function from executing further
+        if not self.verify_admin(self):
+            return
         # Create a new top-level window for viewing and editing
         self.view_edit_window = ctk.CTkToplevel(self)
-        self.view_edit_window.title("View and Edit Grades")
-        self.view_edit_window.geometry("800x600")
+        self.view_edit_window.title("View and edit grades")
+        self.view_edit_window.configure(fg_color=GRADE_BG)
+        self.view_edit_window.geometry("840x560")
+        self.view_edit_window.minsize(630, 390)
+        self.view_edit_window.protocol("WM_DELETE_WINDOW", self.cleanup_view_edit_window)
         self.view_edit_window.grab_set()
-        
-        # Create filter frame
-        filter_frame = ctk.CTkFrame(self.view_edit_window,bg_color="transparent")
-        filter_frame.pack(pady=10, padx=10, fill="x")
-        
 
-        # Year Level dropdown
-        ctk.CTkLabel(filter_frame, text="Year Level:", font=("Helvetica", 12)).pack(side=tk.LEFT, padx=5)
-        self.year_semester_var = ctk.StringVar(value="Select")
-        year_levels = ["1.1", "1.2", "2.1", "2.2", "3.1", "3.2", "4.1", "4.2"]
-        year_semester_dropdown = ctk.CTkComboBox(filter_frame,variable=self.year_semester_var,values=year_levels,command=self.update_school_years,state="readonly",text_color="black",bg_color="ghost white",width=120)
-        year_semester_dropdown.pack(side=tk.LEFT, padx=5)
+        filters = ctk.CTkFrame(self.view_edit_window, fg_color=GRADE_PAPER, corner_radius=16)
+        filters.pack(fill="x", padx=14, pady=(12, 6))
+        self.year_semester_var = tk.StringVar(master=self, value="Select")
+        self.report_school_year = tk.StringVar(master=self, value="Select")
+        self.sex_var = tk.StringVar(master=self, value="All")
+        for title, variable, values, command in (
+            ("Year / semester", self.year_semester_var, ["1.1", "1.2", "2.1", "2.2", "3.1", "3.2", "4.1", "4.2"], self.update_school_years),
+            ("School year", self.report_school_year, [], self.load_grades),
+            ("Sex", self.sex_var, ["All", "Male", "Female"], self.load_grades),
+        ):
+            group = ctk.CTkFrame(filters, fg_color="transparent")
+            group.pack(side="left", padx=(11, 0), pady=8)
+            self.label(group, title, bold=True).pack(anchor="w")
+            dropdown = ctk.CTkOptionMenu(
+                group, variable=variable, values=values, command=command, width=126,
+                dynamic_resizing=False, **self.menu_options(),
+            )
+            dropdown.pack()
+            if variable is self.report_school_year:
+                self.school_year_dropdown = dropdown
 
-        # School Year dropdown
-        ctk.CTkLabel(filter_frame, text="School Year:", font=("Helvetica", 12)).pack(side=tk.LEFT, padx=5)
-        self.school_year_var = ctk.StringVar(value="Select")
-        self.school_year_dropdown = ctk.CTkComboBox(filter_frame,variable=self.school_year_var,values=["Select Year Level First"],command=self.load_grades,state="readonly",bg_color="ghost white",width=120,text_color="black")
-        self.school_year_dropdown.pack(side=tk.LEFT, padx=5)
-
-        # Sex Filter dropdown
-        ctk.CTkLabel(filter_frame, text="Sex:", font=("Helvetica", 12)).pack(side=tk.LEFT, padx=5)
-        self.sex_var = ctk.StringVar(value="Select")  # Default to select sexz
-        sex_dropdown = ctk.CTkComboBox(filter_frame,variable=self.sex_var,values=["M", "F"],command=self.load_grades,state="readonly",width=80,text_color="black",bg_color="ghost white")
-        sex_dropdown.pack(side=tk.LEFT, padx=5)       
-        # Add instruction label with some styling
-        instruction_label = ctk.CTkLabel(filter_frame,text="(Double Click to Edit Student Grade)",font=("Helvetica", 12, "italic"),text_color="gray40")
-        instruction_label.pack(side=tk.LEFT, padx=(10, 5))
-
-        # Create Treeview frame
-        self.tree_frame = ctk.CTkFrame(self.view_edit_window)
-        self.tree_frame.pack(pady=10, padx=10, fill="both", expand=True)
+        self.report_status = self.label(self.view_edit_window, "Select a year and semester to view grades.", color=GRADE_MUTED)
+        self.report_status.pack(fill="x", padx=16)
+        self.tree_frame = ctk.CTkFrame(self.view_edit_window, fg_color=GRADE_PAPER, corner_radius=12)
+        self.tree_frame.pack(pady=(5, 12), padx=14, fill="both", expand=True)
 
     def update_school_years(self, selected_year_level):
-        """Update school year dropdown based on selected year level"""
-        try:
-            school_years = self.db_handler.get_available_school_years(selected_year_level)
-            self.school_year_dropdown.configure(values=school_years)
-            self.school_year_var.set(school_years[0])
-        except Exception as e:
-            messagebox.showerror("Error", f"Error loading school years: {e}")
+        self.cancel_job("grade_report")
+        self.clear_report()
+        self.report_school_year.set("Select")
+        self.school_year_dropdown.configure(values=[], state="disabled")
+        self.report_status.configure(text="Loading school years…")
+
+        def display(years):
+            valid_years = [year for year in years if year != "No data available"]
+            self.school_year_dropdown.configure(values=valid_years, state="normal" if valid_years else "disabled")
+            if valid_years:
+                self.report_school_year.set(valid_years[0])
+                self.load_grades()
+            else:
+                self.report_status.configure(text="No grades are available for this semester.")
+
+        self.load_in_background(
+            "school_years", lambda: self.database_read("get_available_school_years", selected_year_level),
+            display, lambda _: self.report_status.configure(text="Could not load school years. Select a semester to retry."),
+        )
+
+    def clear_report(self):
+        for widget in self.tree_frame.winfo_children():
+            widget.destroy()
 
     def load_grades(self, selected_school_year=None):
-        try:
-            year_level = self.year_semester_var.get()
-            school_year = self.school_year_var.get()
-            sex_filter = self.sex_var.get()
-            
-            if "Select" in year_level or "Select" in school_year or "No data" in school_year:
-                return
-            
-            # Get all grades data
-            grades_info = self.db_handler.get_grades_by_semester(year_level, school_year, sex_filter)
-            
-            # Create new treeview with dynamic columns
-            for widget in self.tree_frame.winfo_children():
-                widget.destroy()
-            style = ttk.Style()
-            style.configure("Treeview", font=("Helvetica", 12),  rowheight=35, background="white", fieldbackground="white", foreground="black") 
-            style.configure("Treeview.Heading", font=("Helvetica", 12, "bold"), background="white", foreground="black")
-            self.grade_tree = ttk.Treeview(
-                self.tree_frame,
-                columns=grades_info['columns'],
-                show="headings")
-            
-            # Configure tag colors for alternating rows
-            self.grade_tree.tag_configure('oddrow', background='#E8E8E8')  # Light grey
-            self.grade_tree.tag_configure('evenrow', background='white')
-            
-            # Configure columns
-            column_widths = {"ID_NO": 100, "SEX": 50, "Student_Name": 200}
-            
-            for col in grades_info['columns']:
-                display_name = col.replace('_', ' ').upper()
-                self.grade_tree.heading(col, text=display_name)
-                self.grade_tree.column(col, width=column_widths.get(col, 100), anchor='center')
-            
-            # Insert data with alternating row colors
-            for i, row in enumerate(grades_info['data']):
-                values = [row[col] for col in grades_info['columns']]
-                tag = 'evenrow' if i % 2 == 0 else 'oddrow'
-                self.grade_tree.insert("", "end", values=values, tags=(tag,))
-            
-            # Add scrollbars
-            y_scrollbar = ttk.Scrollbar(self.tree_frame, orient="vertical", command=self.grade_tree.yview)
-            x_scrollbar = ttk.Scrollbar(self.tree_frame, orient="horizontal", command=self.grade_tree.xview)
-            self.grade_tree.configure(yscrollcommand=y_scrollbar.set, xscrollcommand=x_scrollbar.set)
-            
-            # Pack everything
-            y_scrollbar.pack(side="right", fill="y")
-            x_scrollbar.pack(side="bottom", fill="x")
-            self.grade_tree.pack(side="left", fill="both", expand=True)
-            
-            # Set up grade editing
-            self.setup_grade_editing()
-            
-        except Exception as e:
-            messagebox.showerror("Error", f"Error loading grades: {e}")
+        year_level = self.year_semester_var.get()
+        school_year = self.report_school_year.get()
+        sex_filter = self.sex_var.get()
+        if "Select" in (year_level, school_year):
+            return
+        self.clear_report()
+        self.report_status.configure(text="Loading grades…")
+        self.load_in_background(
+            "grade_report", lambda: self.database_read("get_grades_by_semester", year_level, school_year, sex_filter),
+            self.display_grade_report,
+            lambda _: self.report_status.configure(text="Could not load grades. Change a filter to retry."),
+        )
+
+    def display_grade_report(self, grades_info):
+        columns = grades_info["columns"]
+        rows = grades_info["data"]
+        if not rows:
+            self.report_status.configure(text="No grades match these filters.")
+            return
+        self.grade_tree = ttk.Treeview(self.tree_frame, columns=columns, show="headings", style="Grades.Treeview")
+        self.grade_tree.tag_configure("alternate", background="#F3F8F7")
+        widths = {"ID_NO": 105, "SEX": 65, "Student_Name": 205}
+        for column in columns:
+            self.grade_tree.heading(column, text=column.replace("_", " "))
+            self.grade_tree.column(column, width=widths.get(column, 90), anchor="center")
+        for index, row in enumerate(rows):
+            values = [row[column] if row[column] is not None else "" for column in columns]
+            self.grade_tree.insert("", "end", values=values, tags=("alternate",) if index % 2 else ())
+        y_scroll = ttk.Scrollbar(self.tree_frame, orient="vertical", command=self.grade_tree.yview)
+        x_scroll = ttk.Scrollbar(self.tree_frame, orient="horizontal", command=self.grade_tree.xview)
+        self.grade_tree.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
+        self.tree_frame.grid_rowconfigure(0, weight=1)
+        self.tree_frame.grid_columnconfigure(0, weight=1)
+        self.grade_tree.grid(row=0, column=0, sticky="nsew")
+        y_scroll.grid(row=0, column=1, sticky="ns")
+        x_scroll.grid(row=1, column=0, sticky="ew")
+        self.report_status.configure(text=f"{len(rows):,} students · Double-click a grade to edit")
+        self.setup_grade_editing()
 
     def setup_grade_editing(self):
         # Bind double-click event to the treeview
@@ -1493,7 +1270,7 @@ class GradeScreen(ctk.CTkFrame):
         item = self.grade_tree.identify_row(event.y)
         
         # Only allow editing grade columns (not ID or Name)
-        if column in ("#1", "#2"):  # ID_NO and Student_Name columns
+        if column in ("#1", "#2", "#3"):  # ID_NO and Student_Name columns
             return
         
         # Get column name and current value
@@ -1518,7 +1295,7 @@ class GradeScreen(ctk.CTkFrame):
         # Get student info
         values = self.grade_tree.item(item)['values']
         student_id = values[0]
-        student_name = values[1]
+        student_name = values[2]
         
         # Create labels and entry
         ctk.CTkLabel(popup, text=f"Student: {student_name}").pack(pady=5)
@@ -1559,8 +1336,8 @@ class GradeScreen(ctk.CTkFrame):
                     title="Confirm",
                     message="Are you sure you want to clear this grade?",
                     icon="question", option_1="Yes", option_2="No")
-                response = msg.ask()
-                if response:
+                response = msg.get()
+                if response == "Yes":
                     new_grade = None
                 else:
                     return
@@ -1573,7 +1350,7 @@ class GradeScreen(ctk.CTkFrame):
             try:
                 # Update database
                 year_level = self.year_semester_var.get()
-                school_year = self.school_year_var.get()
+                school_year = self.report_school_year.get()
                 
                 success = self.db_handler.update_grade(
                     student_id, 
@@ -1617,7 +1394,7 @@ class GradeScreen(ctk.CTkFrame):
     def download_template(self, choice=None):
         try:
             selected_template = self.template_var.get()
-            if not selected_template or selected_template == "Dowmload Grading Sheet":
+            if not selected_template or selected_template == TEMPLATE_PROMPT:
                 CTkMessagebox(title="Info", message="No templates selected for download.")
                 return
 
@@ -1658,4 +1435,5 @@ class GradeScreen(ctk.CTkFrame):
         if file_paths:
             # Call the function in database.py to save the files
             self.db_handler.save_templates_to_database(file_paths)
+            self.refresh_templates()
             CTkMessagebox(title="Success", message="Templates have been uploaded successfully!")

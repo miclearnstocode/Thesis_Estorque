@@ -1,0 +1,11 @@
+This installer includes MariaDB Server 11.4.14 from the MariaDB Foundation.
+MariaDB Server is distributed under the terms in the accompanying COPYING file.
+Third-party license notices are provided in THIRDPARTY.
+
+Corresponding MariaDB Server source and release files:
+https://archive.mariadb.org/mariadb-11.4.14/source/
+https://github.com/MariaDB/server/tree/mariadb-11.4.14
+
+Installation creates a separate loopback-only database service. Uninstalling the
+app removes the service registration and preserves data in ProgramData\CapSU\Computer Studies.
+
